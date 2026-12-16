@@ -1,0 +1,593 @@
+import importlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from unittest import mock
+
+from geochallenge.solar import shadow_search, solar_position
+from geochallenge.util import (CACHE_ROOT, DATA_ROOT, PROJECT_ROOT, cache_dir, haversine_km,
+                               thread_count, thread_env)
+
+THREAD_KEYS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
+               "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+ROOT_ATTRS = ("PROJECT_ROOT", "CACHE_ROOT", "DATA_ROOT", "ROOT")
+# a module that defines a root, or imports one at module level
+ROOT_RE = re.compile(r"^(PROJECT_ROOT|CACHE_ROOT|DATA_ROOT|ROOT)\s*="
+                     r"|^from \S+ import .*\b(PROJECT_ROOT|CACHE_ROOT|DATA_ROOT)\b", re.M)
+# a dirname chain is a root computation
+DIRNAME_CHAIN = re.compile(r"dirname\(\s*(?:os\.path\.)?dirname\(")
+# the model workers run as scripts in their own venvs: they must find the repo to put it
+# on sys.path before they can import util
+ROOT_BOOTSTRAPS = ["geochallenge.clues.country_worker", "geochallenge.clues.deepmatch_worker",
+                   "geochallenge.clues.ocr_worker", "geochallenge.util"]
+
+
+class TestCore(unittest.TestCase):
+    def test_haversine_amsterdam_utrecht(self):
+        # Amsterdam -> Utrecht is about 35 km
+        distance = haversine_km(52.3676, 4.9041, 52.0907, 5.1214)
+        self.assertAlmostEqual(distance, 35, delta=3)
+
+    def test_solar_noon_amsterdam(self):
+        # 2024-06-21, close to solar noon (~11:40 UTC), sun in the south
+        elevation, azimuth = solar_position(datetime(2024, 6, 21, 11, 40), 52.37, 4.9)
+        self.assertAlmostEqual(elevation, 61.0, delta=2.5)
+        self.assertAlmostEqual(azimuth, 180, delta=8)
+
+    def test_morning_east_afternoon_west(self):
+        _, morning_az = solar_position(datetime(2024, 6, 21, 6, 0), 52.37, 4.9)
+        _, evening_az = solar_position(datetime(2024, 6, 21, 18, 0), 52.37, 4.9)
+        self.assertLess(morning_az, 180)
+        self.assertGreater(evening_az, 180)
+
+    def test_shadow_search_matches_near_netherlands(self):
+        # At 14:00 CEST (12:00 UTC) in June the sun is ~61 deg high in NL,
+        # so a shadow ratio of ~0.55 and a shadow pointing north should fit.
+        result = shadow_search("2024-06-21", "14:00", 2, shadow_bearing=0, length_ratio=0.554)
+        self.assertGreater(result["n_matches"], 0)
+        self.assertTrue(result["latitude_bands"])
+        self.assertIn("map", result)
+
+
+class TestCacheRoots(unittest.TestCase):
+    """Part A: no module may compute a root outside the project folder."""
+
+    def _sources(self):
+        base = os.path.join(PROJECT_ROOT, "geochallenge")
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+            for name in sorted(filenames):
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.join(dirpath, name)
+                rel = os.path.relpath(path, PROJECT_ROOT)[:-3].replace(os.sep, ".")
+                with open(path, encoding="utf-8") as handle:
+                    yield rel, handle.read()
+
+    def test_every_root_stays_in_the_project(self):
+        modules = [name for name, source in self._sources() if ROOT_RE.search(source)]
+        self.assertIn("geochallenge.util", modules)
+        self.assertGreaterEqual(len(modules), 8)
+        for name in modules:
+            module = importlib.import_module(name)
+            for attr in ROOT_ATTRS:
+                if not hasattr(module, attr):
+                    continue
+                value = getattr(module, attr)
+                self.assertIn(value, (PROJECT_ROOT, CACHE_ROOT, DATA_ROOT),
+                              f"{name}.{attr} resolves to {value}")
+
+    def test_only_util_computes_the_root(self):
+        computing = sorted(name for name, source in self._sources()
+                           if DIRNAME_CHAIN.search(source))
+        self.assertEqual(computing, ROOT_BOOTSTRAPS)
+        self.assertEqual(DATA_ROOT, os.path.join(PROJECT_ROOT, "data"))
+
+    def test_cache_dir_env_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "x")
+            with mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": root}):
+                path = cache_dir("t")
+            self.assertEqual(path, os.path.join(root, "t"))
+            self.assertTrue(os.path.isdir(path))
+        self.assertEqual(CACHE_ROOT, os.path.join(PROJECT_ROOT, ".cache"))
+
+    def test_crestline_cache_is_repo_local(self):
+        # crestline used to join "geochallenge" onto util.PROJECT_ROOT, which
+        # only worked while that root pointed one level too high.
+        from geochallenge.providers import crestline
+        cache = os.path.join(PROJECT_ROOT, ".cache") + os.sep
+        for path in (crestline.MAPS, crestline.XDG, crestline.HF):
+            self.assertTrue(path.startswith(cache), path)
+
+
+class TestThreadCap(unittest.TestCase):
+    """Part B: GEOCHAL_THREADS (default 4) is read in one helper."""
+
+    def test_thread_count_default_and_override(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GEOCHAL_THREADS", None)
+            self.assertEqual(thread_count(), 4)
+            os.environ["GEOCHAL_THREADS"] = "2"
+            self.assertEqual(thread_count(), 2)
+            os.environ["GEOCHAL_THREADS"] = "nonsense"
+            self.assertEqual(thread_count(), 4)
+        self.assertEqual(thread_env()["OMP_NUM_THREADS"], "4")
+
+    def test_thread_env_honours_override(self):
+        with mock.patch.dict(os.environ, {"GEOCHAL_THREADS": "2"}):
+            env = thread_env()
+        for key in THREAD_KEYS:
+            self.assertEqual(env[key], "2")
+
+    def test_rapidocr_params_carry_the_cap(self):
+        from geochallenge.clues import ocr_worker
+        with mock.patch.dict(os.environ, {"GEOCHAL_THREADS": "3"}):
+            params = ocr_worker._params()
+        self.assertEqual(params["EngineConfig.onnxruntime.intra_op_num_threads"], 3)
+        self.assertEqual(params["EngineConfig.onnxruntime.inter_op_num_threads"], 3)
+
+    def test_other_onnxruntime_sessions_get_the_cap(self):
+        import types
+        from geochallenge.clues import ocr_worker
+        seen = []
+
+        class SessionOptions:
+            pass
+
+        def inference_session(path, sess_options=None, providers=None):
+            seen.append(sess_options)
+            return "session"
+
+        stub = types.ModuleType("onnxruntime")
+        stub.SessionOptions = SessionOptions
+        stub.InferenceSession = inference_session
+        with mock.patch.dict(sys.modules, {"onnxruntime": stub}):
+            ocr_worker._cap_onnxruntime()
+            self.assertEqual(stub._geochal_thread_cap, thread_count())
+            stub.InferenceSession("m.onnx")              # no options at all
+            stub.InferenceSession("m.onnx", None)         # options left empty
+            stub.InferenceSession("m.onnx", sess_options=None)
+            own = SessionOptions()                       # rapidocr's own options
+            stub.InferenceSession("m.onnx", sess_options=own)
+        for options in seen[:3]:
+            self.assertIsNotNone(options)
+            self.assertEqual(options.intra_op_num_threads, thread_count())
+            self.assertEqual(options.inter_op_num_threads, thread_count())
+        self.assertIs(seen[3], own)
+
+    def test_worker_envs_carry_thread_cap(self):
+        from geochallenge.agent import loop
+        from geochallenge.clues import country, deepmatch, ocr
+        from geochallenge.providers import crestline
+        launchers = (deepmatch.worker_env, country.worker_env, ocr.worker_env,
+                     crestline._env, loop._prior_env)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GEOCHAL_THREADS", None)
+            for build in launchers:
+                env = build()
+                for key in THREAD_KEYS:
+                    self.assertEqual(env[key], "4",
+                                     f"{build.__qualname__} lacks {key}")
+            os.environ["GEOCHAL_THREADS"] = "2"
+            for build in launchers:
+                self.assertEqual(build()["OMP_NUM_THREADS"], "2",
+                                 f"{build.__qualname__} ignores the override")
+
+
+class TestWorkerStdout(unittest.TestCase):
+    """Part C: the JSON-lines stream carries replies, never library prints."""
+
+    DRIVERS = {
+        "reply": (
+            "import importlib.util, json, sys\n"
+            "spec = importlib.util.spec_from_file_location('worker_under_test',"
+            " sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "mod.setup_protocol()\n"
+            "def handle(request):\n"
+            "    print('Downloading: \"http://cmp.felk.cvut.cz/loftr_outdoor.ckpt\"')\n"
+            "    return {'ok': True, 'echo': request}\n"
+            "request = json.loads(sys.stdin.readline())\n"
+            "mod.respond(handle(request))\n"),
+        "main": (
+            "import importlib.util, json, sys\n"
+            "spec = importlib.util.spec_from_file_location('worker_under_test',"
+            " sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "STRAY = 'Downloading: \"http://cmp.felk.cvut.cz/loftr_outdoor.ckpt\"'\n"
+            "if sys.argv[2] == 'country':\n"
+            "    mod._load = lambda: (None, None)\n"
+            "    def handle(request, model, processor):\n"
+            "        print(STRAY)\n"
+            "        return {'echo': request.get('images')}\n"
+            "    mod.handle = handle\n"
+            "else:\n"
+            "    def read(path):\n"
+            "        print(STRAY)\n"
+            "        return {'image': path, 'items': []}\n"
+            "    mod._read = read\n"
+            "mod.main()\n"),
+    }
+
+    def _run(self, worker, driver, request, arg="reply"):
+        path = os.path.join(PROJECT_ROOT, "geochallenge", "clues", worker)
+        proc = subprocess.run([sys.executable, "-c", self.DRIVERS[driver], path, arg],
+                              input=request, capture_output=True, text=True,
+                              timeout=180, cwd=PROJECT_ROOT)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc
+
+    def _assert_json_only(self, proc, expected):
+        lines = [line for line in proc.stdout.splitlines() if line.strip()]
+        self.assertTrue(lines, f"no reply on stdout; stderr={proc.stderr[:400]}")
+        replies = [json.loads(line) for line in lines]
+        for line in lines:
+            self.assertNotIn("Downloading", line)
+        self.assertIn("Downloading", proc.stderr)
+        self.assertEqual(replies[-1], expected)
+
+    def test_reply_survives_stray_print(self):
+        for worker in ("deepmatch_worker.py", "country_worker.py",
+                       "ocr_worker.py"):
+            with self.subTest(worker=worker):
+                proc = self._run(worker, "reply", '{"op": "load"}\n')
+                self._assert_json_only(
+                    proc, {"ok": True, "echo": {"op": "load"}})
+
+    def test_main_loop_stray_print_stays_off_stdout(self):
+        cases = (("country_worker.py", "country", {"echo": ["a.png"]}),
+                 ("ocr_worker.py", "ocr", {"results": [{"image": "a.png",
+                                                        "items": []}]}))
+        for worker, arg, expected in cases:
+            with self.subTest(worker=worker):
+                proc = self._run(worker, "main", '{"images": ["a.png"]}\n', arg)
+                self._assert_json_only(proc, expected)
+                ready = json.loads(proc.stdout.splitlines()[0])
+                self.assertIs(ready.get("ready"), True)
+                if arg == "country":
+                    self.assertIn("model", ready)
+
+
+class TestUprightPath(unittest.TestCase):
+    """Photos stored sideways with an EXIF Orientation tag must reach the models upright."""
+
+    def _cache(self, tmp):
+        old = os.environ.get("GEOCHALLENGE_CACHE")
+        os.environ["GEOCHALLENGE_CACHE"] = tmp
+        self.addCleanup(lambda: os.environ.pop("GEOCHALLENGE_CACHE") if old is None
+                        else os.environ.__setitem__("GEOCHALLENGE_CACHE", old))
+
+    def test_a_recorded_rotation_turns_the_pixels_for_every_later_tool(self):
+        import tempfile
+        from PIL import Image
+        from geochallenge import util
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache(tmp)
+            path = os.path.join(tmp, "q.jpg")
+            image = Image.new("RGB", (40, 20), (0, 0, 255))  # sky blue below: upside down
+            image.paste((90, 90, 90), (0, 0, 40, 10))
+            exif = Image.Exif()
+            exif.get_ifd(0x8825)[2] = (1.0, 2.0, 3.0)  # a GPS latitude
+            image.save(path, exif=exif)
+            self.assertEqual(util.orientation_of(path), 0)
+            self.assertEqual(util.upright_path(path), path)  # nothing recorded yet
+            util.record_orientation(path, {"rotate": 180, "margin": 0.07})
+            self.assertEqual(util.orientation_of(path), 180)
+            out = util.upright_path(path)
+            self.assertNotEqual(out, path)
+            self.assertEqual(util.upright_path(path), out)  # cached copy reused
+            with Image.open(out) as turned:
+                self.assertEqual(turned.size, (40, 20))
+                top, bottom = turned.getpixel((20, 2)), turned.getpixel((20, 17))
+                self.assertGreater(top[2], 200)      # the blue now on top
+                self.assertLess(bottom[2], 150)
+                self.assertNotIn(0x8825, turned.getexif())  # GPS never leaves via a copy
+            # the turned copy itself reads upright: no second turn
+            self.assertEqual(util.orientation_of(out), 0)
+            util.record_orientation(path, {"rotate": 45})  # not a right angle: ignored
+            self.assertEqual(util.upright_path(path), path)
+
+    def test_country_records_a_turn_and_reports_it(self):
+        import tempfile
+        from PIL import Image
+        from geochallenge import cli, util
+        from geochallenge.clues import country
+
+        class Session:
+            def rank(self, image, top=5, hierarchy=True):
+                return {"countries": [{"country": "Saudi Arabia", "prob": 0.3}],
+                        "orientation": {"rotate": 180, "margin": 0.07}}
+
+            def close(self):
+                pass
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache(tmp)
+            path = os.path.join(tmp, "q.jpg")
+            Image.new("RGB", (30, 20)).save(path)
+            args = cli.build_parser().parse_args(["country", path])
+            with mock.patch.object(country, "CountrySession", Session):
+                result, _text = cli.cmd_country(args)
+            self.assertEqual(result["orientation"][path]["rotate"], 180)
+            self.assertIn("upright", result["orientation"][path]["note"])
+            self.assertEqual(util.orientation_of(path), 180)
+            self.assertNotEqual(util.upright_path(path), path)
+
+    def test_rotated_photo_gets_upright_copy_and_plain_photo_is_untouched(self):
+        import tempfile
+        from PIL import Image
+        from geochallenge import util
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["GEOCHALLENGE_CACHE"], old = tmp, os.environ.get("GEOCHALLENGE_CACHE")
+            try:
+                plain, turned = os.path.join(tmp, "a.jpg"), os.path.join(tmp, "b.jpg")
+                Image.new("RGB", (40, 20)).save(plain)
+                exif = Image.Exif()
+                exif[274] = 6
+                Image.new("RGB", (40, 20)).save(turned, exif=exif)
+                self.assertEqual(util.upright_path(plain), plain)
+                out = util.upright_path(turned)
+                self.assertNotEqual(out, turned)
+                with Image.open(out) as image:
+                    self.assertEqual(image.size, (20, 40))
+                    self.assertEqual(image.getexif().get(274, 1), 1)
+                self.assertEqual(util.upright_path(os.path.join(tmp, "missing.jpg")),
+                                 os.path.join(tmp, "missing.jpg"))
+            finally:
+                if old is None:
+                    os.environ.pop("GEOCHALLENGE_CACHE")
+                else:
+                    os.environ["GEOCHALLENGE_CACHE"] = old
+
+
+class TestUprightArgs(unittest.TestCase):
+    """The CLI swaps sideways photos per tool, but `exif` and `agent` keep the original."""
+
+    def test_exif_and_agent_keep_original_other_tools_get_copy(self):
+        import tempfile
+        from PIL import Image
+        from geochallenge import cli
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["GEOCHALLENGE_CACHE"], old = tmp, os.environ.get("GEOCHALLENGE_CACHE")
+            try:
+                turned = os.path.join(tmp, "b.jpg")
+                exif = Image.Exif()
+                exif[274] = 6
+                Image.new("RGB", (40, 20)).save(turned, exif=exif)
+                parser = cli.build_parser()
+                for argv in (["exif", turned], ["agent", turned, "--out", tmp]):
+                    self.assertEqual(cli.upright_args(parser.parse_args(argv)).image, turned)
+                swapped = cli.upright_args(parser.parse_args(["ocr", turned])).image
+                self.assertNotEqual(swapped, turned)
+            finally:
+                if old is None:
+                    os.environ.pop("GEOCHALLENGE_CACHE")
+                else:
+                    os.environ["GEOCHALLENGE_CACHE"] = old
+
+
+class TestRotationAndAuxFixes(unittest.TestCase):
+    """Review of the rotation fix: EXIF kept on the copy, FOV axis, prior respawn, aux GPU."""
+
+    def _sideways(self, folder, focal_35mm=26):
+        from PIL import Image
+        path = os.path.join(folder, "phone.jpg")
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif.get_ifd(0x8769)[0xA405] = focal_35mm
+        Image.new("RGB", (40, 30)).save(path, exif=exif)  # stored 40x30, upright 30x40
+        return path
+
+    def _cache(self, folder):
+        patcher = mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": folder})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_upright_copy_keeps_focal_length_and_fov_matches_original(self):
+        import tempfile
+        from geochallenge import util
+        from geochallenge.clues import exif
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache(tmp)
+            original = self._sideways(tmp)
+            copy = util.upright_path(original)
+            self.assertNotEqual(copy, original)
+            before, after = exif.read(original), exif.read(copy)
+            self.assertEqual(after["size"], [30, 40])
+            self.assertEqual(after.get("focal_35mm"), "26")
+            self.assertNotIn("orientation", after)
+            # FOV of the upright (portrait) view, whichever file is read
+            self.assertAlmostEqual(before["fov_h_deg"], after["fov_h_deg"], places=3)
+            self.assertEqual(before["orientation"], 6)
+            self.assertFalse([n for n in os.listdir(os.path.join(tmp, "upright"))
+                              if n.endswith(".part")])
+
+    def test_upright_copy_drops_gps(self):
+        import tempfile
+        from PIL import Image
+        from geochallenge import util
+        from geochallenge.clues import exif as exif_tool
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache(tmp)
+            path = os.path.join(tmp, "gps.jpg")
+            tags = Image.Exif()
+            tags[0x0112] = 6
+            tags.get_ifd(0x8769)[0xA405] = 26
+            tags.get_ifd(0x8825).update({1: "N", 2: (49.0, 25.0, 0.0), 3: "E", 4: (14.0, 22.0, 0.0)})
+            Image.new("RGB", (40, 30)).save(path, exif=tags)
+            self.assertTrue(exif_tool.read(path).get("gps"))
+            copy = exif_tool.read(util.upright_path(path))
+            self.assertFalse(copy.get("gps"))
+            self.assertEqual(copy.get("focal_35mm"), "26")
+
+    def test_prior_child_does_not_respawn_without_geoclip(self):
+        from geochallenge import cli
+        try:
+            import geoclip  # noqa: F401
+            self.skipTest("geoclip importable here")
+        except ImportError:
+            pass
+        args = cli.build_parser().parse_args(["prior", "x.jpg"])
+        with mock.patch.dict(os.environ, {"GEOCHAL_PRIOR_CHILD": "1"}), \
+                mock.patch("geochallenge.agent.loop.Executor._prior") as spawn:
+            with self.assertRaises(RuntimeError):
+                cli.cmd_prior(args)
+            spawn.assert_not_called()
+
+    def test_a_gallery_prior_keeps_only_the_photo_locations_inside_the_box(self):
+        # a benchmark check (2026-12-12): `prior --bbox` ignored the box without --grid and
+        # --grid failed on a missing DEM list; GeoCLIP's gallery inside the right country's
+        # box put a point within 3-5 km of the place in its top 5 on 2 of 11 photos
+        import numpy as np
+        from geochallenge import prior
+        coords = np.array([[10.0, 10.0], [50.0, 5.0], [11.0, 11.0], [12.0, 30.0]])
+        probs = np.array([0.1, 0.6, 0.2, 0.1])
+        kept, scaled, world = prior._in_box(coords, probs, (9.0, 9.0, 12.0, 12.0))
+        self.assertEqual(kept.tolist(), [[10.0, 10.0], [11.0, 11.0]])
+        self.assertAlmostEqual(world, 0.3)
+        self.assertEqual([round(value, 4) for value in scaled], [0.3333, 0.6667])
+        self.assertEqual(len(prior._in_box(coords, probs, (-5.0, -5.0, -1.0, -1.0))[0]), 0)
+
+    def test_gallery_top_rows_are_each_in_a_different_scan_tile(self):
+        # a benchmark replay (2026-12-12): three of an island box's top five were 100-300 m
+        # apart, one scan tile three times; the place lay just outside it
+        import numpy as np
+        from geochallenge import prior
+        coords = np.array([[15.1641, 23.348], [15.1638, 23.3478], [15.19, 23.37],
+                           [14.0, 23.3], [12.5, 23.5]])  # made-up places
+        probs = np.array([0.4, 0.3, 0.15, 0.1, 0.05])
+        rows = prior._top_rows(coords, probs, np.argsort(-probs), 3)
+        self.assertEqual([(row["lat"], row["lon"]) for row in rows],
+                         [(15.164, 23.348), (14.0, 23.3), (12.5, 23.5)])
+
+    def test_the_box_reaches_the_gallery_prior(self):
+        from geochallenge import cli
+        seen = {}
+
+        def gallery(image, top=10, target=None, bbox=None):
+            seen.update(bbox=bbox)
+            return {"top": []}
+        args = cli.build_parser().parse_args(["prior", "x.jpg", "--bbox", "-10,20,30,40"])
+        with mock.patch.dict(sys.modules, {"geoclip": mock.MagicMock()}), \
+                mock.patch("geochallenge.prior.gallery_prior", gallery):
+            cli.cmd_prior(args)
+        self.assertEqual(seen["bbox"], (-10.0, 20.0, 30.0, 40.0))
+
+    def test_prior_respawn_passes_absolute_image_and_raises_on_error(self):
+        from geochallenge import cli
+        try:
+            import geoclip  # noqa: F401
+            self.skipTest("geoclip importable here")
+        except ImportError:
+            pass
+        args = cli.build_parser().parse_args(["prior", "x.jpg", "--bbox", "-10,20,30,40"])
+        env = {key: value for key, value in os.environ.items() if key != "GEOCHAL_PRIOR_CHILD"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("geochallenge.agent.loop.Executor._prior",
+                           return_value={"cells": []}) as spawn:
+            self.assertEqual(cli.cmd_prior(args), ({"cells": []}, None))
+            tokens = spawn.call_args[0][0]
+            self.assertEqual(tokens[1], os.path.abspath("x.jpg"))
+            self.assertIn("-10,20,30,40", tokens)
+            spawn.return_value = {"error": "terrain venv (venv_geo) is not available"}
+            with self.assertRaises(RuntimeError):
+                cli.cmd_prior(args)
+
+    def test_upright_copy_survives_unserialisable_exif(self):
+        import tempfile
+        from PIL import Image
+        from geochallenge import util
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache(tmp)
+            original = os.path.join(tmp, "big.png")  # PNG eXIf has no 64 KB cap; JPEG APP1 does
+            exif = Image.Exif()
+            exif[0x0112] = 6
+            exif.get_ifd(0x8769)[0x927C] = b"x" * 70000  # MakerNote
+            Image.new("RGB", (40, 30)).save(original, exif=exif)
+            copy = util.upright_path(original)
+            self.assertNotEqual(copy, original)
+            with Image.open(copy) as image:
+                self.assertEqual(image.size, (30, 40))
+            self.assertFalse([n for n in os.listdir(os.path.join(tmp, "upright"))
+                              if n.endswith(".part")])
+
+    def test_invalid_orientation_is_left_alone(self):
+        import tempfile
+        from PIL import Image
+        from geochallenge import util
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache(tmp)
+            path = os.path.join(tmp, "zero.jpg")
+            exif = Image.Exif()
+            exif[0x0112] = 0
+            Image.new("RGB", (40, 30)).save(path, exif=exif)
+            self.assertEqual(util.upright_path(path), path)
+
+    def test_agent_tools_get_the_original_photo(self):
+        import tempfile
+        from geochallenge import cli
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache(tmp)
+            original = self._sideways(tmp)
+            args = cli.build_parser().parse_args(["agent", original, "--out", tmp])
+            with mock.patch("geochallenge.agent.make_llm"), \
+                    mock.patch("geochallenge.agent.run_agent", return_value={}) as run:
+                cli.cmd_agent(args)
+            self.assertEqual(run.call_args[0][0], original)  # exif must read the original
+
+    def test_aux_gpu_is_opt_in_for_prior_and_crestline(self):
+        from geochallenge.agent import loop
+        from geochallenge.providers import crestline
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GEOCHAL_AUX_GPU", None)
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            self.assertNotIn("CUDA_VISIBLE_DEVICES", loop._prior_env("/tmp"))
+            self.assertNotIn("CUDA_VISIBLE_DEVICES", crestline._env())
+            self.assertEqual(loop._prior_env("/tmp")["GEOCHAL_PRIOR_CHILD"], "1")
+            os.environ["GEOCHAL_AUX_GPU"] = "2"
+            self.assertEqual(loop._prior_env("/tmp")["CUDA_VISIBLE_DEVICES"], "2")
+            self.assertEqual(crestline._env()["CUDA_VISIBLE_DEVICES"], "2")
+
+    def test_country_ranks_upright_pixels_under_original_keys(self):
+        import tempfile
+        from geochallenge import cli
+        seen = []
+
+        class FakeSession:
+            def rank(self, image, top=5, hierarchy=True):
+                seen.append(image)
+                return {"countries": [{"country": "Czechia", "prob": 0.4}]}
+
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache(tmp)
+            original = self._sideways(tmp)
+            out = os.path.join(tmp, "country.json")
+            args = cli.build_parser().parse_args(["country", original, "--out", out])
+            with mock.patch("geochallenge.clues.country.CountrySession", FakeSession):
+                result, _ = cli.cmd_country(args)
+            self.assertEqual(list(result["top"]), [original])
+            self.assertNotEqual(seen[0], original)
+            with open(out) as handle:
+                self.assertEqual(list(json.load(handle)), ["phone"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestUserAgent(unittest.TestCase):
+    def test_the_user_agent_names_a_contact(self):
+        # Wikimedia (2026) allows 10 requests a minute to clients without contact details
+        # in the User-Agent, 200 to identified ones; Nominatim's policy asks for it too
+        from geochallenge import util
+        self.assertIn("https://github.com/AI-Safeter/geochallenge-public", util.USER_AGENT)

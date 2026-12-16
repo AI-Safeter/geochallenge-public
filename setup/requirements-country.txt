@@ -1,0 +1,12 @@
+# .cache/venv_vlm : StreetCLIP worker for `geochal country` (name is historical; no VLM inside).
+torch==2.11.0
+torchvision==0.26.0
+transformers==4.51.3
+huggingface_hub==0.36.2
+safetensors==0.8.0
+numpy<2
+pillow==10.4.0
+pycountry==26.2.16
+geonamescache==3.0.2
+babel==2.16.0
+requests

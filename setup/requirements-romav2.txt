@@ -1,0 +1,19 @@
+# .cache/venv extras for the optional romav2 backend (vismatch 1.5.0, installed with --no-deps
+# because it pins setuptools>=83 against torch 2.11's setuptools<82). Versions from the server.
+transforms3d==0.4.2
+kornia_moons==0.3.0
+yacs==0.1.8
+gdown==6.5.2
+imageio==2.38.0
+tensorboard==2.22.0
+trimesh==5.2.2
+e2cnn==0.2.3
+scikit-learn==1.7.2
+scikit-image==0.25.2
+py3_wget==1.0.13
+roma==1.8.0
+omegaconf==2.4.0
+lightning==2.6.6
+flow-vis==0.1
+# uniception==0.1.1 is installed by setup.sh with --no-deps: it requires torchaudio, and the PyPI
+# torchaudio build does not load against torch 2.11.0+cu128 (breaks every transformers import).

@@ -1,0 +1,9 @@
+# .cache/venv_ocr : RapidOCR reader, language id, plate detector. CPU only.
+rapidocr==3.10.1
+onnxruntime==1.23.2
+lingua-language-detector==2.1.1
+open-image-models[onnx]==0.6.0
+opencv-python-headless==5.1.0.95
+numpy==2.2.6
+pillow==10.4.0
+shapely==2.1.2

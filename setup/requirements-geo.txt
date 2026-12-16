@@ -1,0 +1,15 @@
+# .cache/venv_geo : GeoCLIP (`prior`) and Crestline (terrain tools).
+torch==2.11.0
+torchvision==0.26.0
+geoclip==1.2.3
+transformers==5.20.2
+timm==1.0.31
+kornia==0.8.2
+numpy==2.2.6
+pillow==12.3.0
+opencv-python-headless==5.1.0.95
+rasterio==1.4.4
+pyproj==3.7.1
+matplotlib
+safetensors==0.8.0
+crestline @ git+https://github.com/ExtReMLapin/crestline@39a4481377bf3e97e29996ee59afc068dfa388fc

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geochallenge"
+version = "0.1.0"
+description = "OSINT photo-geolocation toolkit for humans and LLM agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+images = ["Pillow"]
+ocr = ["rapidocr", "onnxruntime"]  # setup.sh builds .cache/venv_ocr with pinned versions
+
+[project.scripts]
+geochal = "geochallenge.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["geochallenge*"]

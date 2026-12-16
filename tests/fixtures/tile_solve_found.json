@@ -1,0 +1,50 @@
+{
+ "image": "q.jpg",
+ "bbox": "9.95,19.95,10.05,20.05",
+ "stages": {
+  "tile_panos": 18870,
+  "coarse_panos": 250,
+  "coarse_views": 2000,
+  "expanded_panos": 499,
+  "expanded_views": 3992,
+  "stage_b_views": 300
+ },
+ "verdict": "FOUND",
+ "top": {
+  "lat": 10.0,
+  "lon": 20.0,
+  "yaw": 90.0,
+  "panoid": "PANO_0",
+  "vpr_similarity": 0.8507,
+  "frac50": 0.5163
+ },
+ "neighbour_ok": true,
+ "far_max": 0.0006,
+ "rows": [
+  {
+   "lat": 10.0,
+   "lon": 20.0,
+   "yaw": 90.0,
+   "panoid": "PANO_0",
+   "vpr_similarity": 0.8507,
+   "frac50": 0.5163
+  },
+  {
+   "lat": 10.0000463,
+   "lon": 19.99993,
+   "yaw": 90.0,
+   "panoid": "PANO_1",
+   "vpr_similarity": 0.3295,
+   "frac50": 0.0963
+  },
+  {
+   "lat": 10.0000904,
+   "lon": 19.9998461,
+   "yaw": 90.0,
+   "panoid": "PANO_2",
+   "vpr_similarity": 0.3023,
+   "frac50": 0.0471
+  }
+ ],
+ "source": "synthetic coordinates in the shape of a real tile solve (rows trimmed to 3)"
+}

@@ -1,0 +1,33 @@
+GeoChallenge
+Copyright (c) 2026 AI-Safeter. The source code is released under the MIT License (LICENSE).
+
+The MIT License covers this repository's code only. Data, model weights and
+services it uses keep their own terms:
+
+Bundled data
+- data/geonames_cities.json: GeoNames data (via geonamescache), CC BY 4.0,
+  https://www.geonames.org/
+- data/clues/*.json: see data/clues/SOURCES.md for each table's source and
+  licence (for example ODbL-1.0, LGPL-2.1 package data, CC BY 4.0).
+
+Model weights downloaded at run time (not shipped in this repository)
+- StreetCLIP (geolocal/StreetCLIP), used by `country`: CC BY-NC 4.0, non-commercial.
+- SegFormer-b0 ADE20k (nvidia/segformer-b0-finetuned-ade-512-512), used for the
+  sky/road mask: NVIDIA Source Code License, research and non-commercial use.
+- RoMa, MegaLoc, GeoCLIP, Crestline, RapidOCR/PaddleOCR and the plate detector
+  carry their own licences; check each project before commercial use.
+
+Data fetched at run time
+- OpenStreetMap data (Overpass, Nominatim, Photon by komoot, OpenRailwayMap API): (c) OpenStreetMap
+  contributors, ODbL. `footprints` draws its own map images from Overpass data
+  (no third-party map tiles are fetched); every image carries the line
+  "Map data (c) OpenStreetMap contributors, ODbL 1.0".
+- Wikimedia Commons photos used as references keep their own licences; the
+  references `corridor` reports carry licence and author when Commons returns them.
+- Wikidata: CC0. Wikipedia text: CC BY-SA.
+- Reverse image search (Yandex in a headless browser; Google through the Cloud
+  Vision API with your own key, or Lens in your own Chrome when you run it) and
+  Street View endpoints are third-party services: their terms apply to you.
+- WISE (`wise`, https://wise.wmcloud.org, Oxford VGG, Apache-2.0 software) is a
+  demo search service on Wikimedia Cloud without uptime guarantees; the photos it
+  returns are Commons files under their own licences.

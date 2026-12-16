@@ -1,0 +1,15 @@
+.cache/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
+*.log
+*.err
+.claude/
+# run outputs, benchmark photos and evaluation sets stay local (not redistributable)
+runs/
+data/clues/guidebook.json
+data/clues/image_clue.json

@@ -1,0 +1,26 @@
+# .cache/venv : CLI, tests, matcher (MegaLoc + RoMa). torch comes from the cu128 index (see setup.sh).
+torch==2.11.0
+torchvision==0.26.0
+romatch==0.1.2
+kornia==0.8.2
+transformers==5.20.2
+timm==1.0.31
+einops==0.8.2
+numpy==2.2.6
+scipy==1.15.3
+pillow==12.3.0
+opencv-python-headless==5.1.0.95
+poselib==2.0.5
+h5py==3.16.0
+albumentations==2.0.8
+loguru==0.8.0
+huggingface_hub
+safetensors==0.8.0
+pyproj==3.7.1
+shapely==2.1.2
+requests
+tqdm
+pytest
+playwright==1.65.2   # ris (Yandex reverse image search); setup.sh also fetches Chromium into .cache
+# vismatch==1.5.0 (optional romav2 backend) is installed by setup.sh with --no-deps: it requires
+# setuptools>=83 while torch 2.11.0 requires setuptools<82, so the two cannot be resolved together.

@@ -1,0 +1,22 @@
+# Clue table sources
+
+Each table is a JSON snapshot, built by `tools/build_clue_tables.py` or exported once.
+The data keep their own licences (below); the repository's MIT licence covers the code.
+
+- `phone.json`: python phonenumbers (port of google/libphonenumber) - Apache-2.0
+- `letter.json`: Unicode CLDR exemplar characters (cldr-json) - Unicode License V3
+- `script.json`: Unicode CLDR exemplars + Babel territory languages - Unicode License V3
+- `language.json`: Babel/CLDR territory_languages - Unicode License V3
+- `currency_symbol.json`: Babel/CLDR currency data - Unicode License V3
+- `domain.json`: Public Suffix List + IANA TLD list - MPL-2.0
+- `street_word.json`: libpostal street_types dictionaries - MIT
+- `brand.json`: Name Suggestion Index category files - BSD-3-Clause
+- `plate.json`: Wikipedia vehicle registration plate infoboxes - CC BY-SA 4.0
+- `driving_side.json`: Wikipedia "Left- and right-hand traffic" table - CC BY-SA 4.0
+- `postcode.json`: google-i18n-address data (Google address data) - BSD-3-Clause code; data from Google's address service
+- `road_ref.json`: OSM Americana shield definitions - CC0-1.0
+- `demonyms.json`: mledoze/countries demonyms - ODbL-1.0
+- `country_names.json`: country name (ISO 3166-1 name, common name, official name) -> alpha-2 code, 270 entries, exported once from pycountry 26.2.16 (ISO 3166 data, LGPL-2.1 package). Read by `clues/countries.py` and `tools/build_clue_tables.py`.
+- `../geonames_cities.json` (in `data/`): 34,006 cities [lat, lon, country code, name] exported once from geonamescache 3.0.2 (GeoNames data, CC BY 4.0). Read by `prior.py`, `corridor.py` and `agent/region.py`.
+- `guidebook.json` (not shipped): g-luo geolocation_via_guidebook_grounding (Apache-2.0 on its HF repo, but the hint texts come from third-party GeoGuessr guide sites with unclear rights). Build it locally with `python tools/build_clue_tables.py guidebook`; `clue-search` works without it.
+- `image_clue.json` (not shipped): 2,065 captions of Ericzz/image_clue (Apache-2.0 on its HF repo; the captions quote GeoGuessr guide sites such as GeoApprentice, rights unclear), current per-country tips on poles, line colours, plates and signs. Build it locally with `python tools/build_clue_tables.py image_clue` (captions only, paged through the dataset viewer); `clue-search` searches it with the guidebook.

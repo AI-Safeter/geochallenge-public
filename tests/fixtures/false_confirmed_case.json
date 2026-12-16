@@ -1,0 +1,23 @@
+{
+  "source": "synthetic: shape of an agent's false CONFIRMED final action (made-up places)",
+  "claim": {
+    "verdict": "CONFIRMED",
+    "thought": "The reverse image search and geocoding suggest a location in central Norway.",
+    "confidence": 0.7,
+    "location": {
+      "name": "central Norway",
+      "lat": 60.2040363,
+      "lon": 13.3761239
+    }
+  },
+  "evidence": [
+    {
+      "kind": "dense_margin",
+      "place": "vägen till Exempelby",
+      "lat": 60.2040363,
+      "lon": 13.3761239,
+      "detail": "sites: best 44.1 over 8 refs, next site 4.9 (margin 9.09x)"
+    }
+  ],
+  "reverse_geocode": "Testby, Sweden"
+}
