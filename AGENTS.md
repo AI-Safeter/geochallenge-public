@@ -66,7 +66,7 @@ python -m geochallenge osm --lat LAT --lon LON --radius 250 --tag amenity=cafe
 python -m geochallenge corridor IMAGE --clue "TOWN 1" --clue "TOWN 2" --country CC --out OUT/corridor   # ~10-12 min
 python -m geochallenge pano --lat LAT --lon LON --radius 1000   # is there official Street View here (a second)
 python -m geochallenge streetview --lat LAT --lon LON --out OUT/sv1   # save its views to look at (or --panoid ID)
-python -m geochallenge scan IMAGE --cell LAT,LON --cell LAT,LON   # which candidate tile looks most like the photo (~1 min a tile)
+python -m geochallenge scan IMAGE --cell LAT,LON --cell LAT,LON   # which candidate tile looks most like the photo (~10-30 s a tile)
 python -m geochallenge scan IMAGE --area S,W,N,E   # every covered tile of a small territory (box <= 400 tiles; 16 a run, area.more = the rest)
 python -m geochallenge solve IMAGE --bbox S,W,N,E --out OUT/solve   # one tile <= 0.12 deg
 python -m geochallenge terrain-locate IMAGE --bbox S,W,N,E

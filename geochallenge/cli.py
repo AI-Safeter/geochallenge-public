@@ -344,7 +344,7 @@ def cmd_scan(args):
         if (lat, lon) not in cells:  # a repeated cell would pay for its tile twice
             cells.append((lat, lon))
     if len(cells) > SCAN_MAX_CELLS:
-        return {"error": f"scan takes at most {SCAN_MAX_CELLS} cells (~1 min each)"}, None
+        return {"error": f"scan takes at most {SCAN_MAX_CELLS} cells (~10-30 s each)"}, None
     area_info = None
     if args.area:
         area, error = area_cells(args.area)
@@ -369,7 +369,7 @@ def cmd_scan(args):
 
     def gather(box):
         """A tile's network work: its coverage listing, scan sample and views."""
-        panos = tilesolve.coverage_panos(box)
+        panos = tilesolve.coverage_panos(box, half=True)  # a solve lists every map tile
         if not panos:
             return panos, None, None, []
         coarse, spacing = tilesolve.adaptive_coarse(panos, n_max=SCAN_MAX_PANOS)

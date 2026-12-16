@@ -19,7 +19,7 @@ class Session:
 
 def fake_pipeline(scores):
     """tilesolve stand-ins: a tile centred near each key latitude gets those VPR scores."""
-    def coverage(box):
+    def coverage(box, **kwargs):
         centre = round((box[0] + box[2]) / 2, 2)
         return [] if scores.get(centre) is None else [{"lat": centre}] * 12
 
@@ -109,6 +109,16 @@ class TestScan(unittest.TestCase):
         result = self.run_scan(["--area", "43.8,20.8,43.92,20.92"], {43.86: [0.19]})
         self.assertNotIn("around_best", result)
 
+    def test_a_scan_lists_half_the_coverage_map_tiles(self):
+        scores = {10.0: [0.1]}
+        default, asked = fake_pipeline(scores)[0], []
+
+        def coverage(box, **kwargs):
+            asked.append(kwargs)
+            return default(box)
+        self.run_scan(["--cell", "10,0"], scores, coverage=coverage)
+        self.assertEqual(asked, [{"half": True}])
+
     def test_the_next_tile_is_fetched_while_this_one_is_ranked(self):
         # coverage and views are network work, VPR is GPU work: they overlap
         import threading
@@ -116,7 +126,7 @@ class TestScan(unittest.TestCase):
         default, _coarse, _headings, rank = fake_pipeline(scores)
         second_listed, seen = threading.Event(), []
 
-        def coverage(box):
+        def coverage(box, **kwargs):
             if round((box[0] + box[2]) / 2, 2) == 11.0:
                 second_listed.set()
             return default(box)
@@ -136,7 +146,7 @@ class TestScan(unittest.TestCase):
         default, _coarse, _headings, rank = fake_pipeline(scores)
         second_failed, seen = threading.Event(), []
 
-        def coverage(box):
+        def coverage(box, **kwargs):
             if round((box[0] + box[2]) / 2, 2) == 11.0:
                 second_failed.set()
                 raise RuntimeError("request failed")
@@ -155,7 +165,7 @@ class TestScan(unittest.TestCase):
         now = [1000.0]
         coverage = fake_pipeline({43.86: [0.19, 0.17], 44.42: [0.09]})[0]
 
-        def slow_coverage(box):  # the first tile takes 600 s: a second would not fit
+        def slow_coverage(box, **kwargs):  # the first tile takes 600 s: a second would not fit
             if round((box[0] + box[2]) / 2, 2) == 43.86:  # only the first tile's listing
                 now[0] += 600.0
             return coverage(box)
@@ -450,6 +460,35 @@ class TestPointSearch(unittest.TestCase):
         with mock.patch.object(self.sv, "coverage_tile", return_value=listed), \
                 mock.patch.object(self.sv, "find_official", find):
             self.assertEqual(len(self.sv.coverage_panos((13.40, 104.64, 13.52, 104.76))), 1)
+        self.assertEqual(calls, [])
+
+    def test_a_scan_listing_asks_for_one_checkerboard_colour(self):
+        # a road crosses map tiles edge to edge, so half the tiles still find it
+        listed = [{"panoid": "C" * 22, "lat": 13.45, "lon": 104.70, "links": []}]
+        asked = []
+
+        def tile(x, y, zoom=17):
+            asked.append((x, y))
+            return listed
+        box = (13.40, 104.64, 13.52, 104.76)
+        with mock.patch.object(self.sv, "coverage_tile", tile):
+            self.sv.coverage_panos(box)
+            every = list(asked)
+            asked.clear()
+            self.sv.coverage_panos(box, half=True)
+        self.assertEqual(sorted(asked), sorted(t for t in every if (t[0] + t[1]) % 2 == 0))
+        self.assertLess(len(asked), len(every) * 0.55)
+
+    def test_an_empty_half_lists_the_other_half_before_probing(self):
+        listed = [{"panoid": "D" * 22, "lat": 13.45, "lon": 104.70, "links": []}]
+        find, calls = self.find_near([])
+
+        def tile(x, y, zoom=17):
+            return listed if (x + y) % 2 else []
+        with mock.patch.object(self.sv, "coverage_tile", tile), \
+                mock.patch.object(self.sv, "find_official", find):
+            got = self.sv.coverage_panos((13.40, 104.64, 13.52, 104.76), half=True)
+        self.assertEqual([pano["panoid"] for pano in got], ["D" * 22])
         self.assertEqual(calls, [])
 
     def test_a_search_full_of_network_errors_is_not_cached_as_empty(self):

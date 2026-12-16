@@ -282,9 +282,13 @@ def search_panos(bbox, spacing_m=SEARCH_SPACING_M, workers=SEARCH_WORKERS):
     return panos
 
 
-def coverage_panos(bbox, zoom=17, workers=16):
+def coverage_panos(bbox, zoom=17, workers=16, half=False):
     """Every panorama in a bbox (S,W,N,E or 'S,W,N,E'), de-duplicated by panoid.
 
+    With ``half`` (a scan's sample, thinned to hundreds of metres anyway) only the map tiles
+    of one checkerboard colour are listed: a road crosses tiles edge to edge, so it still
+    shows up, for half the requests. An examiner A/B (2026-12-17, 15 scanned truth tiles
+    against their strongest rival) found no loss; an empty half lists the other half.
     When the tile index lists none, a 3 x 3 probe (find_official) checks for coverage the index
     misses; if it finds some, the bbox is searched point by point (``source: search``)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -294,13 +298,18 @@ def coverage_panos(bbox, zoom=17, workers=16):
     x0, y0 = tile_xy(north, west, zoom)
     x1, y1 = tile_xy(south, east, zoom)
     tiles = [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+    rounds = ([[tile for tile in tiles if (tile[0] + tile[1]) % 2 == parity]
+               for parity in (0, 1)] if half else [tiles])
     seen = {}
     with ThreadPoolExecutor(workers) as pool:
-        for panos in pool.map(lambda tile: coverage_tile(tile[0], tile[1], zoom), tiles):
-            for pano in panos:
-                if not (south <= pano["lat"] <= north and west <= pano["lon"] <= east):
-                    continue
-                seen.setdefault(pano["panoid"], pano)
+        for batch in rounds:
+            for panos in pool.map(lambda tile: coverage_tile(tile[0], tile[1], zoom), batch):
+                for pano in panos:
+                    if not (south <= pano["lat"] <= north and west <= pano["lon"] <= east):
+                        continue
+                    seen.setdefault(pano["panoid"], pano)
+            if seen:
+                break
     if seen:
         return list(seen.values())
     side_m = 111320.0 * max(north - south,
