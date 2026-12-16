@@ -90,9 +90,17 @@ class ViewCache:
         return self.view_for_pano(pano, yaw, fov, size)
 
     def save(self):
+        """Write to a temporary name, then rename: two caches saving at once (a scan's
+        leftover prefetch, a later tool) never leave a reader half a file."""
         with self.lock:
-            with open(self.meta_path, "w") as handle:
-                json.dump(self.meta, handle, indent=0)
+            temp = f"{self.meta_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+            try:
+                with open(temp, "w") as handle:
+                    json.dump(self.meta, handle, indent=0)
+                os.replace(temp, self.meta_path)
+            finally:
+                if os.path.exists(temp):
+                    os.remove(temp)
 
 
 def fetch_views(candidates, fov=VIEW_FOV, size=VIEW_SIZE, workers=8,

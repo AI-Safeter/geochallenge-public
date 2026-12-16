@@ -37,9 +37,9 @@ def fake_pipeline(scores):
 
 
 class TestScan(unittest.TestCase):
-    def run_scan(self, argv, scores, coverage=None):
-        default, coarse, headings, rank = fake_pipeline(scores)
-        coverage = coverage or default
+    def run_scan(self, argv, scores, coverage=None, rank=None):
+        default, coarse, headings, default_rank = fake_pipeline(scores)
+        coverage, rank = coverage or default, rank or default_rank
         args = cli.build_parser().parse_args(["scan", "q.jpg", *argv])
         from geochallenge.providers import streetview_web as sv
         with mock.patch.object(deepmatch, "MatchSession", Session), \
@@ -109,12 +109,55 @@ class TestScan(unittest.TestCase):
         result = self.run_scan(["--area", "43.8,20.8,43.92,20.92"], {43.86: [0.19]})
         self.assertNotIn("around_best", result)
 
+    def test_the_next_tile_is_fetched_while_this_one_is_ranked(self):
+        # coverage and views are network work, VPR is GPU work: they overlap
+        import threading
+        scores = {10.0: [0.1], 11.0: [0.2]}
+        default, _coarse, _headings, rank = fake_pipeline(scores)
+        second_listed, seen = threading.Event(), []
+
+        def coverage(box):
+            if round((box[0] + box[2]) / 2, 2) == 11.0:
+                second_listed.set()
+            return default(box)
+
+        def ranking(groups, session, errors=None):
+            if groups[0]["lat"] == 10.0:  # tile 1: has tile 2's listing started meanwhile?
+                seen.append(second_listed.wait(5))
+            return rank(groups, session, errors)
+        result = self.run_scan(["--cell", "10,0", "--cell", "11,0"], scores,
+                               coverage=coverage, rank=ranking)
+        self.assertEqual(seen, [True])
+        self.assertEqual([tile["top"] for tile in result["tiles"]], [0.2, 0.1])
+
+    def test_a_failing_prefetched_tile_keeps_its_error_in_its_own_row(self):
+        import threading
+        scores = {10.0: [0.1], 11.0: [0.2]}
+        default, _coarse, _headings, rank = fake_pipeline(scores)
+        second_failed, seen = threading.Event(), []
+
+        def coverage(box):
+            if round((box[0] + box[2]) / 2, 2) == 11.0:
+                second_failed.set()
+                raise RuntimeError("request failed")
+            return default(box)
+
+        def ranking(groups, session, errors=None):
+            seen.append(second_failed.wait(5))  # tile 2 failed while tile 1 was ranked
+            return rank(groups, session, errors)
+        result = self.run_scan(["--cell", "10,0", "--cell", "11,0"], scores,
+                               coverage=coverage, rank=ranking)
+        self.assertEqual(seen, [True])
+        self.assertEqual(result["tiles"][0]["top"], 0.1)
+        self.assertIn("request failed", result["tiles"][1]["error"])
+
     def test_tiles_past_the_time_budget_are_listed_unscanned(self):
         now = [1000.0]
         coverage = fake_pipeline({43.86: [0.19, 0.17], 44.42: [0.09]})[0]
 
         def slow_coverage(box):  # the first tile takes 600 s: a second would not fit
-            now[0] += 600.0
+            if round((box[0] + box[2]) / 2, 2) == 43.86:  # only the first tile's listing
+                now[0] += 600.0
             return coverage(box)
         with mock.patch("time.time", lambda: now[0]):
             result = self.run_scan(["--cell", "43.86,20.86", "--cell", "44.42,20.07"],
@@ -699,3 +742,42 @@ class TestCountryStreetView(unittest.TestCase):
             result, _text = cli.cmd_country(cli.build_parser().parse_args(["country", "q.jpg"]))
         self.assertLessEqual(len(asked), 5 + 8)  # the top rows, then one batch below
         self.assertEqual(result["scan"]["q.jpg"].count("--cell"), 4)
+
+
+class TestViewCacheSave(unittest.TestCase):
+    def test_a_reader_never_sees_a_half_written_index(self):
+        # a scan's leftover prefetch and a later tool can save the same panos.json
+        import json
+        import tempfile
+        import threading
+        from geochallenge import sweep
+        root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        with mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": root}):
+            cache = sweep.ViewCache()
+        cache.meta = {"old": {"panoid": "A"}}
+        cache.save()
+        halfway, resume = threading.Event(), threading.Event()
+        real_dump = json.dump
+
+        def slow_dump(obj, handle, **kwargs):
+            text = json.dumps(obj, **kwargs)
+            handle.write(text[:5])
+            handle.flush()
+            halfway.set()
+            resume.wait(5)
+            handle.write(text[5:])
+        cache.meta = {"new": {"panoid": "B"}}
+        with mock.patch.object(sweep.json, "dump", slow_dump):
+            writer = threading.Thread(target=cache.save)
+            writer.start()
+            halfway.wait(5)
+            with open(cache.meta_path) as handle:
+                seen = json.load(handle)  # mid-save: the old index, whole
+            resume.set()
+            writer.join(5)
+        self.assertEqual(seen, {"old": {"panoid": "A"}})
+        with open(cache.meta_path) as handle:
+            self.assertEqual(json.load(handle), {"new": {"panoid": "B"}})
+        self.assertEqual([name for name in os.listdir(cache.root) if name.endswith(".tmp")], [])
+        self.assertIs(json.dump, real_dump)

@@ -329,6 +329,7 @@ def cmd_scan(args):
     1 of 3 with coverage, 0.197 vs 0.138); by mean of the best ten the first ranked second,
     behind a look-alike valley. 11-93 s a tile with the GPU free; a solve takes ~10 min."""
     import time
+    from concurrent.futures import ThreadPoolExecutor
     from .clues.deepmatch import MatchSession
     from .sweep import ViewCache
     from . import tilesolve
@@ -359,15 +360,28 @@ def cmd_scan(args):
     if not cells:
         return {"error": "scan needs --cell LAT,LON or --area S,W,N,E"}, None
     half = SCAN_HALF_DEG
+    boxes = [(round(lat - half, 4), round(lon - half, 4), round(lat + half, 4),
+              round(lon + half, 4)) for lat, lon in cells]
     started = time.time()
     session = MatchSession(args.image)
     cache = ViewCache()
     tiles, errors = [], []
+
+    def gather(box):
+        """A tile's network work: its coverage listing, scan sample and views."""
+        panos = tilesolve.coverage_panos(box)
+        if not panos:
+            return panos, None, None, []
+        coarse, spacing = tilesolve.adaptive_coarse(panos, n_max=SCAN_MAX_PANOS)
+        return panos, coarse, spacing, tilesolve.fetch_headings(coarse, cache)
+
+    # The next tile's listing and views download while this one's VPR runs on the GPU: a
+    # profile (2026-12-17) had a fresh tile at ~16 s coverage + ~4 s views + 3-10 s VPR.
+    ahead, pending = ThreadPoolExecutor(1), {}
     try:
-        for lat, lon in cells:
+        for index, (lat, lon) in enumerate(cells):
             began = time.time()
-            box = (round(lat - half, 4), round(lon - half, 4),
-                   round(lat + half, 4), round(lon + half, 4))
+            box = boxes[index]
             row = {"cell": [lat, lon], "bbox": ",".join(f"{value:g}" for value in box)}
             # a tile's own work: the worker's start (GPU wait, model load) is paid once
             slowest = max([tile.get("work_s", tile.get("seconds", 0)) for tile in tiles]
@@ -379,11 +393,14 @@ def cmd_scan(args):
                 continue
             loaded = getattr(session, "load_seconds", None) is not None
             try:
-                panos = tilesolve.coverage_panos(box)
+                job = pending.pop(index, None) or ahead.submit(gather, box)
+                panos, coarse, spacing, groups = job.result()
                 row["panos"] = len(panos)
                 if panos:
-                    coarse, spacing = tilesolve.adaptive_coarse(panos, n_max=SCAN_MAX_PANOS)
-                    groups = tilesolve.fetch_headings(coarse, cache)
+                    # prefetch only a tile that would still start before the deadline
+                    if index + 1 < len(cells) and \
+                            time.time() - started + 2 * slowest <= SCAN_DEADLINE_S:
+                        pending[index + 1] = ahead.submit(gather, boxes[index + 1])
                     ranked = tilesolve.rank_by_vpr(groups, session, errors=errors)
                     sims = [group["best"][0] for group in ranked[:10]]
                     if panos[0].get("source") == "search":
@@ -406,6 +423,7 @@ def cmd_scan(args):
                 row["work_s"] = round(work, 1)  # the rest started the matcher
             tiles.append(row)
     finally:
+        ahead.shutdown(wait=False, cancel_futures=True)  # a prefetch past the deadline
         session.close()
     scored = sorted((row for row in tiles if row.get("top") is not None),
                     key=lambda row: -row["top"])
