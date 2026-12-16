@@ -100,7 +100,7 @@ then report a partial result rather than nothing.
 | `GEOCHAL_GPU_LOCK_DIR` | `.cache/locks` | lock directory. Locks only exclude each other within one directory, so point every checkout or cache root (`GEOCHALLENGE_CACHE`) that shares a GPU at the same directory |
 | `GEOCHAL_GPU_LOCK` | on | `0` turns the lock off; each run then relies on the memory check alone |
 | `GEOCHAL_GPU_MIN_FREE_GB` | `8` | free memory the matcher needs on a GPU, checked under the lock. Set it to `6` on an 8 GB card |
-| `GEOCHAL_AUX_GPU` | unset | `CUDA_VISIBLE_DEVICES` for Crestline and any parallel prelude child (a spare GPU on a shared server); their lock follows that GPU |
+| `GEOCHAL_AUX_GPU` | unset | `CUDA_VISIBLE_DEVICES` for Crestline (a spare GPU on a shared server); its lock follows that GPU |
 
 Lock files are named after the `CUDA_VISIBLE_DEVICES` entry (or the device index
 when that variable is unset). Runs that share a GPU must therefore name it the same
@@ -222,10 +222,7 @@ for the final answer. An OpenCode free-usage limit that lifts within 15 min is
 waited out (other models of a rotation are tried first); a longer one, or a Claude
 plan limit (`--llm claude` never waits), ends the run with `final.json`
 `invalid: "quota"` and `retry_after_s` (the verdict still follows the record rules). `prelude_final` is
-the answer of the prelude's tools alone. `--parallel-prelude` would start the tools in
-`PARALLEL_PRELUDE` (`geochallenge/agent/loop.py`) as CPU child processes once `exif`
-and `country` are done, while `ris` runs (`GEOCHAL_AUX_GPU` gives them a spare GPU);
-that list is empty at present, so the flag changes nothing. The loop also gates
+the answer of the prelude's tools alone. The loop also gates
 `solve`: one tile at most 0.12 degrees on a side, and a second box only when a text clue with coordinates (a RIS name, a sites
 entry, a named place) or one of the latest scan's two best tiles lies within 20 km of
 it.

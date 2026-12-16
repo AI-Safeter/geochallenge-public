@@ -907,8 +907,7 @@ def cmd_session(args):
 
 def _exit_on_sigterm():
     """SIGTERM (a benchmark's group kill) becomes SystemExit, so the agent's ``finally``
-    blocks run and stop the parallel-prelude children, which sit in their own process
-    groups and would otherwise outlive the agent."""
+    blocks run and release what they hold instead of dying mid-step."""
     import signal
     import threading
     if threading.current_thread() is threading.main_thread():
@@ -931,8 +930,7 @@ def cmd_agent(args):
         reverse_geocoder=reverse_geocoder_cached,
         prelude=tuple(part.strip() for part in args.prelude.split(",") if part.strip()),
         log=lambda line: print(line, file=sys.stderr, flush=True), vision=vision,
-        inventory=vision and not args.no_inventory,
-        parallel_prelude=args.parallel_prelude)
+        inventory=vision and not args.no_inventory)
     return final, None
 
 
@@ -1814,11 +1812,6 @@ def build_parser():
                         "skipped without GOOGLE_VISION_API_KEY, ocr without an OCR engine); "
                         "TOOL:auto runs only when it can add something (sites:auto: when "
                         "ris/lens left it a place to test), a bare tool always runs")
-    p.add_argument("--parallel-prelude", action="store_true",
-                   help="start the PARALLEL_PRELUDE tools as child processes once exif and "
-                        "country are done, on the CPU (or the GPU named by GEOCHAL_AUX_GPU), "
-                        "while ris runs; that list is empty at present, so this changes "
-                        "nothing (kept so existing command lines still parse)")
     p.set_defaults(func=cmd_agent)
 
     p = sub.add_parser("session",

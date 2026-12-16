@@ -24,8 +24,7 @@ import time
 import unicodedata
 from contextlib import contextmanager
 
-from ..util import (file_digest, finite_number as _number, fold as _fold, haversine_km,
-                    thread_env)
+from ..util import file_digest, finite_number as _number, fold as _fold, haversine_km
 from . import inventory as seen
 from .region import consensus, rows_from, site_country, unwrap
 from .registry import REGISTRY, by_name, catalog_text, check_command, parse_command
@@ -50,13 +49,7 @@ RESULT_CHARS = 1500
 # country comes first: StreetCLIP also decides whether the photo is stored upside down or
 # sideways, and every later tool then reads the upright view (util.upright_path)
 PRELUDE_TOOLS = ("exif", "country", "ocr", "ris", "lens")
-ORIENTING = ("exif", "country")  # parallel prelude jobs start only after these
 AUTO = "auto"
-# with --parallel-prelude these start as child processes once ORIENTING is done, while ris
-# runs (CPU only unless GEOCHAL_AUX_GPU names a spare GPU: the main process keeps the GPU).
-# Empty since its only member, the GeoCLIP `prior` tool, was retired; the flag and the
-# machinery stay for a future child-process tool
-PARALLEL_PRELUDE = ()
 # tools the toolkit no longer has: a stored log may still hold their steps, and a replay
 # (session final) takes no point, region row or evidence from them. `prior` (GeoCLIP):
 # measured on benchmark sessions, it was the weaker region hint next to StreetCLIP's
@@ -1712,81 +1705,6 @@ class Executor:
             return {"result": obj, "text": text}
         return obj
 
-    def start(self, tokens):
-        """Start one command in a child process (the --parallel-prelude tools)."""
-        return IsolatedRun(tokens)
-
-
-def isolated_env():
-    """Environment of a parallel prelude child: thread caps, and no GPU unless
-    GEOCHAL_AUX_GPU names a spare one (the main process keeps the GPU; a small model such
-    as StreetCLIP ranks one photo on the CPU in seconds once loaded)."""
-    env = thread_env()
-    env["CUDA_VISIBLE_DEVICES"] = os.environ.get("GEOCHAL_AUX_GPU", "")
-    return env
-
-
-class IsolatedRun:
-    """One geochal command running in a child process: ``python -m geochallenge TOKENS``,
-    JSON on stdout. Output goes to temporary files (never a pipe a busy parent could leave
-    full), and ``wait`` collects it on the main thread, in prelude order."""
-
-    def __init__(self, tokens, popen=None):
-        import subprocess
-        import sys
-        import tempfile
-        self.tokens = list(tokens)
-        self.started = time.time()
-        self.stdout = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
-        self.stderr = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
-        try:
-            self.proc = (popen or subprocess.Popen)(
-                [sys.executable, "-m", "geochallenge", *self.tokens], stdout=self.stdout,
-                stderr=self.stderr, env=isolated_env(), cwd=os.getcwd(), text=True,
-                start_new_session=os.name == "posix")
-            self.error = None
-        except OSError as exc:
-            self.proc, self.error = None, f"could not start {self.tokens[0]}: {exc}"
-
-    def wait(self, timeout=None):
-        import subprocess
-        name = self.tokens[0] if self.tokens else "tool"
-        try:
-            if self.proc is None:
-                return {"error": self.error}
-            try:
-                code = self.proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                self._stop_process()
-                return {"error": f"{name} exceeded {timeout:g}s (parallel prelude)"}
-            self.stdout.seek(0)
-            self.stderr.seek(0)
-            out, err = self.stdout.read(), self.stderr.read()
-            try:
-                return json.loads(out)
-            except json.JSONDecodeError:
-                return {"error": f"{name} failed (exit {code}): {(err or out).strip()[-400:]}"}
-        finally:
-            self.stdout.close()
-            self.stderr.close()
-
-    def cancel(self):
-        """Stop a child whose result is no longer wanted (the run ended first)."""
-        if self.proc is not None and self.proc.poll() is None:
-            self._stop_process()
-        for handle in (self.stdout, self.stderr):
-            if not handle.closed:
-                handle.close()
-
-    def _stop_process(self):
-        # A cancelled tool can have subprocesses of its own, such as model workers.
-        if os.name == "posix" and isinstance(self.proc.pid, int):
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(self.proc.pid, signal.SIGKILL)
-        else:
-            self.proc.kill()
-        self.proc.wait()
-
 
 def _prompt(state, registry, max_steps, views=None):
     """The messages of one brain call. Calls are stateless, so each carries everything,
@@ -1867,8 +1785,7 @@ def prelude_final(evidence, region_rows):
 def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
               execute=None, prelude=PRELUDE_TOOLS,
               max_seconds=None, tool_timeout=1200, reverse_geocoder=None,
-              log=None, vision=False, inventory=False,
-              parallel_prelude=False, background=None):
+              log=None, vision=False, inventory=False):
     """Run the tool-calling loop; returns the final answer dict.
 
     ``llm`` needs ``complete(messages, tools)``; ``execute`` is an optional
@@ -1882,10 +1799,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     ``prelude_final``: the answer of the prelude alone, before anything derived.
 
     ``prelude`` entries "tool:auto" run only when their gate says they can add something
-    (sites_skip_reason). With ``parallel_prelude`` the PARALLEL_PRELUDE tools start at once
-    as child processes (``background(tokens)`` -> an object with ``wait(timeout)``;
-    default Executor.start, CPU only) and are collected in prelude order; with an injected
-    ``execute`` and no ``background`` they run in order as usual.
+    (sites_skip_reason).
 
     Time: with ``max_seconds`` every prompt carries a TIME line, a slow tool
     (TOOL_COST_S) is refused when less than its cost + TIME_MARGIN_S is left, tools stop
@@ -1919,7 +1833,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     if views:
         record({"step": 0, **views.trace_entry()})
 
-    def run_command(command, step, phase="decision", job=None):
+    def run_command(command, step, phase="decision"):
         command = _fill_placeholders(command, image, out)
         try:
             tokens, error = check_command(command, registry)
@@ -1937,11 +1851,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
                 limit = min(limit, remaining) if limit else remaining
         began = time.time()
         if error:
-            if job is not None:
-                getattr(job, "cancel", lambda: None)()
             result = {"error": error}
-        elif job is not None:  # a parallel prelude child: collect it (it has its own limit)
-            result = job.wait(timeout=limit or None)
         else:
             try:
                 with time_limit(limit):
@@ -1954,8 +1864,6 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
                 result = {"error": f"{type(exc).__name__}: {exc}"}
         record({"step": step, "phase": phase, "command": command,
                 "seconds": round(time.time() - began, 1),
-                **({"parallel": True, "since_start_s": round(time.time() - job.started, 1)}
-                   if job is not None and hasattr(job, "started") else {}),
                 "result": summarize(result, 800)})
         entry = {"step": step, "command": command, "key": _command_key(command, image, out),
                  "ran": True, "summary": summarize(result, 500), "phase": phase}
@@ -2090,62 +1998,35 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
             {"tool": tool_name, "reason": reason, **({"hint": hint} if hint else {})})
 
     items = [prelude_item(item) for item in prelude or ()] if final is None else []
-    jobs = {}  # tool name -> (command, running child) of the parallel prelude
-    start_child = background or (Executor().start if execute is None else None)
-    jobs_started = []
-
-    def start_jobs():
-        """Start the PARALLEL_PRELUDE children once (after ORIENTING: they read pixels)."""
-        if jobs_started or not (parallel_prelude and start_child is not None):
-            return
-        jobs_started.append(True)
-        for tool_name, _auto in items:
-            tool = by_name(tool_name, registry)
-            if tool_name not in PARALLEL_PRELUDE or tool is None or tool_name in jobs \
-                    or _prelude_skip_reason(tool_name):
-                continue
-            command = tool.render(image, out)
-            tokens, error = check_command(command, registry)
-            if not error:
-                jobs[tool_name] = (command, start_child(tokens))
-                record({"step": 0, "phase": "prelude_started", "tool": tool_name,
-                        "command": command, "parallel": True})
-
     prelude_results = {}
     step = 0
-    try:
-        for tool_name, auto in items:
-            if tool_name not in ORIENTING:
-                start_jobs()
-            reason = _prelude_skip_reason(tool_name)
-            if reason:  # checked first: brain_registry drops a keyless lens
-                record({"step": step, "phase": "prelude_skipped", "tool": tool_name,
-                        "reason": reason})
-                continue  # costs no step
-            tool = by_name(tool_name, registry)
-            if tool is None:
-                continue  # not a registered tool: costs no step
-            if max_seconds and time_left() <= reserve:
-                skip_prelude(step, tool_name, "wall-clock budget exhausted")
-                break
-            if max_seconds and tool_name not in jobs and time_refusal(tool_name, time_left()):
-                # a slow prelude tool obeys the time gate too: it would eat the brain's time
-                skip_prelude(step, tool_name, f"too little time left for {tool_name} (~"
-                             f"{_cost_text(TOOL_COST_S[tool_name])}, "
-                             f"{max(time_left(), 0):.0f} s left)",
-                             SITES_HINT if tool_name == "sites" else None)
-                continue
-            gate = (sites_skip_reason(prelude_results, out=out)
-                    if auto and tool_name == "sites" else None)
-            if gate:  # it could add nothing: no step, and the brain is told why
-                skip_prelude(step, tool_name, gate, SITES_HINT)
-                continue
-            command, job = jobs.pop(tool_name, (tool.render(image, out), None))
-            prelude_results[tool_name] = run_command(command, step, phase="prelude", job=job)
-            step += 1
-    finally:
-        for _command, job in jobs.values():  # never collected (the budget ran out first)
-            getattr(job, "cancel", lambda: None)()
+    for tool_name, auto in items:
+        reason = _prelude_skip_reason(tool_name)
+        if reason:  # checked first: brain_registry drops a keyless lens
+            record({"step": step, "phase": "prelude_skipped", "tool": tool_name,
+                    "reason": reason})
+            continue  # costs no step
+        tool = by_name(tool_name, registry)
+        if tool is None:
+            continue  # not a registered tool: costs no step
+        if max_seconds and time_left() <= reserve:
+            skip_prelude(step, tool_name, "wall-clock budget exhausted")
+            break
+        if max_seconds and time_refusal(tool_name, time_left()):
+            # a slow prelude tool obeys the time gate too: it would eat the brain's time
+            skip_prelude(step, tool_name, f"too little time left for {tool_name} (~"
+                         f"{_cost_text(TOOL_COST_S[tool_name])}, "
+                         f"{max(time_left(), 0):.0f} s left)",
+                         SITES_HINT if tool_name == "sites" else None)
+            continue
+        gate = (sites_skip_reason(prelude_results, out=out)
+                if auto and tool_name == "sites" else None)
+        if gate:  # it could add nothing: no step, and the brain is told why
+            skip_prelude(step, tool_name, gate, SITES_HINT)
+            continue
+        prelude_results[tool_name] = run_command(tool.render(image, out), step,
+                                                 phase="prelude")
+        step += 1
     state["step"] = step
     # the answer of the tools alone, before any brain decision (the benchmark's baseline)
     state["prelude_final"] = {**prelude_final(state["evidence"], state["region_rows"]),

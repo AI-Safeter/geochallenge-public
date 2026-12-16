@@ -19,8 +19,7 @@ from geochallenge.agent import llm as llm_mod
 from geochallenge.agent import loop
 from geochallenge.agent.llm import (ClaudeCodeLLM, LLMError, LLMQuotaError, OpenCodeLLM,
                                     claude_quota, opencode_limit)
-from geochallenge.agent.loop import (PRELUDE_TOOLS, RULES, IsolatedRun, _prompt,
-                                     isolated_env, prelude_item, run_agent,
+from geochallenge.agent.loop import (PRELUDE_TOOLS, RULES, _prompt, prelude_item, run_agent,
                                      sites_skip_reason, time_line, time_refusal)
 from geochallenge.agent.loop import ACTION_FORMAT
 from geochallenge.agent.registry import brain_registry, catalog_text
@@ -360,7 +359,9 @@ class TestSitesGate(unittest.TestCase):
         self.assertEqual(PRELUDE_TOOLS, ("exif", "country", "ocr", "ris", "lens"))
         default = cli.build_parser().parse_args(["agent", "q.jpg", "--out", "o"])
         self.assertEqual(tuple(default.prelude.split(",")), PRELUDE_TOOLS)
-        self.assertFalse(default.parallel_prelude)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):  # retired flag
+            cli.build_parser().parse_args(["agent", "q.jpg", "--out", "o",
+                                           "--parallel-prelude"])
 
 
 class TestFastPrelude(Case):
@@ -430,115 +431,6 @@ class TestFastPrelude(Case):
         self.assertEqual((final["location"]["lat"], final["location"]["lon"]), LEAD)
         entry = next(entry for entry in trace(self.out) if entry["phase"] == "prelude_final")
         self.assertEqual(entry["verdict"], "NONE")
-
-
-class FakeJob:
-    def __init__(self, log, tokens, result):
-        self.log, self.tokens, self.result = log, tokens, result
-        self.started = time.time()
-        self.cancelled = False
-        log.append(("start", tokens[0]))
-
-    def wait(self, timeout=None):
-        self.log.append(("wait", self.tokens[0], timeout))
-        return self.result
-
-    def cancel(self):
-        self.cancelled = True
-
-
-DEFAULT_PARALLEL_PRELUDE = loop.PARALLEL_PRELUDE  # before any patch
-
-
-class TestParallelPrelude(Case):
-    # PARALLEL_PRELUDE is empty since the `prior` tool was retired: the machinery is
-    # tested with a stand-in member (ocr)
-    def setUp(self):
-        super().setUp()
-        for patcher in (mock.patch.object(loop, "PARALLEL_PRELUDE", ("ocr",)),
-                        mock.patch.object(loop, "_ocr_available", return_value=True),
-                        mock.patch.object(loop, "_lens_available", return_value=False)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def test_a_child_starts_once_country_has_run_and_is_read_in_order(self):
-        # country decides the orientation, so the children (which read pixels) wait for it
-        log, jobs = [], []
-
-        def start(tokens):
-            jobs.append(FakeJob(log, tokens, {"items": [], "tool": tokens[0]}))
-            return jobs[-1]
-
-        def execute(tokens):
-            log.append(("run", tokens[0]))
-            return {"ok": True}
-        run_agent(self.image, self.out, max_steps=2, llm=ScriptedLLM([done("NONE")]),
-                  execute=execute, prelude=("exif", "country", "ris", "ocr"),
-                  parallel_prelude=True, background=start, tool_timeout=900,
-                  registry=brain_registry(vision=False))
-        self.assertEqual([entry[:2] for entry in log],
-                         [("run", "exif"), ("run", "country"), ("start", "ocr"),
-                          ("run", "ris"), ("wait", "ocr")])
-        self.assertLessEqual(log[4][2], 900)
-        entries = [entry for entry in trace(self.out) if entry["phase"] == "prelude"]
-        self.assertEqual([entry["command"].split()[0] for entry in entries],
-                         ["exif", "country", "ris", "ocr"])
-        self.assertTrue(entries[3]["parallel"])
-        self.assertEqual([entry["step"] for entry in entries], [0, 1, 2, 3])
-
-    def test_the_default_list_starts_no_child(self):
-        self.assertEqual(DEFAULT_PARALLEL_PRELUDE, ())
-        log = []
-        with mock.patch.object(loop, "PARALLEL_PRELUDE", DEFAULT_PARALLEL_PRELUDE):
-            run_agent(self.image, self.out, max_steps=1, llm=ScriptedLLM([done("NONE")]),
-                      execute=lambda tokens: log.append(("run", tokens[0])) or {},
-                      parallel_prelude=True,
-                      background=lambda tokens: log.append(("start", tokens[0])),
-                      registry=brain_registry(vision=False))
-        self.assertEqual(log, [("run", name) for name in PRELUDE_TOOLS if name != "lens"])
-
-    def test_an_uncollected_child_is_stopped(self):
-        log, jobs = [], []
-
-        def start(tokens):
-            jobs.append(FakeJob(log, tokens, {}))
-            return jobs[-1]
-
-        def slow(tokens):
-            time.sleep(0.4)
-            return {}
-        run_agent(self.image, self.out, max_steps=1, llm=ScriptedLLM([done("NONE")]),
-                  execute=slow, prelude=("ris", "ocr"), parallel_prelude=True,
-                  background=start, max_seconds=0.3, registry=brain_registry(vision=False))
-        self.assertTrue(jobs[0].cancelled)
-
-    def test_injected_tools_without_a_starter_run_in_order(self):
-        calls = []
-        run_agent(self.image, self.out, max_steps=1, llm=ScriptedLLM([done("NONE")]),
-                  execute=lambda tokens: calls.append(tokens[0]) or {},
-                  prelude=("country", "exif"), parallel_prelude=True,
-                  registry=brain_registry(vision=False))
-        self.assertEqual(calls, ["country", "exif"])
-
-    def test_children_run_without_the_gpu_unless_one_is_named(self):
-        with mock.patch.dict(os.environ, {"GEOCHAL_AUX_GPU": ""}):
-            self.assertEqual(isolated_env()["CUDA_VISIBLE_DEVICES"], "")
-        with mock.patch.dict(os.environ, {"GEOCHAL_AUX_GPU": "1"}):
-            self.assertEqual(isolated_env()["CUDA_VISIBLE_DEVICES"], "1")
-
-    def test_a_real_child_returns_its_json(self):
-        job = IsolatedRun(["clues-to-countries", "--fact", "script=cyrillic"])
-        result = job.wait(timeout=120)
-        self.assertNotIn("error", result)
-        self.assertIn("ranking", result)
-
-    def test_a_child_over_its_limit_is_killed(self):
-        import subprocess
-        proc = mock.Mock()
-        proc.wait.side_effect = [subprocess.TimeoutExpired("x", 5), 0]
-        job = IsolatedRun(["ocr", "q.jpg"], popen=lambda *args, **kwargs: proc)
-        self.assertIn("exceeded 5s", job.wait(timeout=5)["error"])
-        proc.kill.assert_called_once()
 
 
 # --------------------------------------------------------------------------- T7
@@ -764,29 +656,10 @@ class TestZeroRetryTime(Case):
             self.assertLessEqual(delay, llm_mod.QUOTA_RETRY_MIN_S * 1.2 + 0.1)
 
 
-def _gone(pid, seconds=10.0):
-    """True once ``pid`` has exited (gone, or a zombie waiting for init)."""
-    end = time.time() + seconds
-    while time.time() < end:
-        try:
-            with open(f"/proc/{pid}/stat") as handle:
-                if handle.read().rsplit(")", 1)[1].split()[0] == "Z":
-                    return True
-        except (OSError, IndexError):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return True
-            except PermissionError:
-                pass
-        time.sleep(0.05)
-    return False
+@unittest.skipUnless(sys.platform.startswith("linux"), "SIGTERM handling: Linux")
+class TestSigtermCleanup(Case):
 
-
-@unittest.skipUnless(sys.platform.startswith("linux"), "process groups and /proc: Linux")
-class TestParallelChildCleanup(Case):
-
-    def test_sigterm_lets_the_agent_clean_up_its_children(self):
+    def test_sigterm_lets_the_agent_run_its_finally_blocks(self):
         import subprocess
         marker = os.path.join(self.tmp, "cleaned")
         code = ("import os, signal, sys, time\n"
@@ -800,37 +673,6 @@ class TestParallelChildCleanup(Case):
         proc = subprocess.run([sys.executable, "-c", code, marker], timeout=30)
         self.assertEqual(proc.returncode, 128 + 15)
         self.assertTrue(os.path.exists(marker))  # the finally block ran
-    def test_a_stopped_child_takes_its_own_children_along(self):
-        import signal
-        import subprocess
-        pidfile = os.path.join(self.tmp, "grandchild.pid")
-        child = ("import subprocess, sys; "
-                 "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
-                 f"open({pidfile!r} + '.tmp', 'w').write(str(p.pid)); "
-                 f"__import__('os').replace({pidfile!r} + '.tmp', {pidfile!r}); p.wait()")
-
-        def popen(argv, **kwargs):  # the same Popen call, a two-level child instead of a tool
-            return subprocess.Popen([sys.executable, "-c", child], **kwargs)
-
-        for stop in (lambda job: job.cancel(), lambda job: job.wait(timeout=0.2)):
-            if os.path.exists(pidfile):
-                os.remove(pidfile)
-            job = IsolatedRun(["ocr", "q.jpg"], popen=popen)
-            end = time.time() + 20
-            while not os.path.exists(pidfile) and time.time() < end:
-                time.sleep(0.05)
-            with open(pidfile) as handle:
-                grandchild = int(handle.read())
-            self.addCleanup(lambda pid=grandchild: _kill_quietly(pid, signal.SIGKILL))
-            stop(job)
-            self.assertTrue(_gone(grandchild), "the grandchild outlived its stopped parent")
-
-
-def _kill_quietly(pid, sig):
-    try:
-        os.kill(pid, sig)
-    except OSError:
-        pass
 
 
 class TestSessionWithTheFastLoop(Case):
