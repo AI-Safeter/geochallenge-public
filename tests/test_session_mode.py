@@ -332,5 +332,78 @@ class TestSessionMode(unittest.TestCase):
         self.assertEqual(obj["claimed_verdict"], "NONE")
 
 
+class TestRetiredPrior(unittest.TestCase):
+    """GeoCLIP's `prior` tool was retired; logs of earlier runs still hold its steps.
+    Made-up coordinates: the prior's points lie hundreds of km from the country point."""
+    COUNTRY_POINT = (-10.0, -75.0)
+    PRIOR_CELL = (-14.0, -70.0)
+    PRIOR_COUNTRY_POINT = (-15.0, -66.0)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=TMP)
+        self.addCleanup(self.tmp.cleanup)
+        self.out = os.path.join(self.tmp.name, "run")
+        self.image = os.path.join(self.tmp.name, "query.jpg")
+        with open(self.image, "wb") as handle:
+            handle.write(b"\xff\xd8\xff\xe0fake")
+
+    def old_log(self):
+        """A session whose log holds a country step and a prior step of an earlier run."""
+        session.start(self.image, self.out, prelude=(), executor=FakeTools())
+        country = {"top": {self.image: [{"country": "Colombia", "prob": 0.8,
+                                         "lat": self.COUNTRY_POINT[0],
+                                         "lon": self.COUNTRY_POINT[1]}]}}
+        prior = {"image": self.image, "source": "gallery (6 crops)",
+                 "top": [{"lat": self.PRIOR_CELL[0], "lon": self.PRIOR_CELL[1],
+                          "prob": 0.3}],
+                 "top1000_centroid": [-13.0, -69.0],
+                 "cumulative_mass": [["BO", 0.6], ["PE", 0.2]],
+                 "country_points": [{"country": "BO", "mass": 0.6,
+                                     "lat": self.PRIOR_COUNTRY_POINT[0],
+                                     "lon": self.PRIOR_COUNTRY_POINT[1],
+                                     "cells": 40, "expected_km": 210.0}]}
+        log_path = os.path.join(self.out, "session", "log.jsonl")
+        with open(log_path, "a", encoding="utf-8") as handle:
+            for step, (command, result) in enumerate(((f"country {self.image}", country),
+                                                      (f"prior {self.image}", prior))):
+                handle.write(json.dumps({"step": step, "phase": "prelude",
+                                         "command": command, "seconds": 1.0,
+                                         "result": result}) + "\n")
+
+    def test_a_logged_prior_step_gives_no_point_and_no_region_row(self):
+        self.old_log()
+        for point in (self.PRIOR_CELL, self.PRIOR_COUNTRY_POINT):
+            final = session.final(self.out, {"verdict": "LEAD", "radius_km": 30, "location": {
+                "name": "a prior cell", "lat": point[0], "lon": point[1]}},
+                reverse_geocoder=None)
+            self.assertEqual(final["verdict"], "LEAD")
+            # the claim copied a retired tool's point: dropped; the country point stands
+            self.assertEqual((final["location"]["lat"], final["location"]["lon"]),
+                             self.COUNTRY_POINT)
+            region = final["region"]
+            self.assertEqual(region["country"], "Colombia")
+            self.assertEqual([entry["country"] for entry in region["table"]], ["Colombia"])
+            self.assertEqual(region["table"][0]["sources"], ["country"])
+            self.assertEqual(final["steps"], 2)
+        # no claim at all: the region cell is the country point, not the prior's
+        final = session.final(self.out, {}, reverse_geocoder=None)
+        self.assertEqual((final["location"]["lat"], final["location"]["lon"]),
+                         self.COUNTRY_POINT)
+        self.assertEqual(loop.tool_points({"top": [{"lat": 1.0, "lon": 2.0}]}, [],
+                                          ["prior", self.image]), [])
+
+    def test_prior_is_no_longer_a_tool(self):
+        with self.assertRaises(SystemExit), \
+                mock.patch("sys.stderr"):  # argparse prints its usage error
+            build_parser().parse_args(["prior", self.image])
+        tools = FakeTools()
+        text = session.start(self.image, self.out, prelude=("exif", "prior"), executor=tools)
+        self.assertEqual([tokens[0] for tokens in tools.ran], ["exif"])
+        self.assertIn("[skipped] prior: not registered", text)
+        entry = session.run_tool(self.out, ["prior", self.image], executor=tools)
+        self.assertIn("error", entry["result"])
+        self.assertEqual(len(tools.ran), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

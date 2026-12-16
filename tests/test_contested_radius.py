@@ -14,8 +14,8 @@ RIVAL = (14.0, 20.0)    # its runner-up's point, ~445 km north
 
 def country_result(first_prob, second_prob=0.2):
     return {"top": {"q.jpg": [
-        {"country": "Peru", "prob": first_prob, "lat": TOP[0], "lon": TOP[1]},
-        {"country": "Bolivia", "prob": second_prob, "lat": RIVAL[0], "lon": RIVAL[1]}]}}
+        {"country": "Colombia", "prob": first_prob, "lat": TOP[0], "lon": TOP[1]},
+        {"country": "Brazil", "prob": second_prob, "lat": RIVAL[0], "lon": RIVAL[1]}]}}
 
 
 def region_for(first_prob):
@@ -26,8 +26,8 @@ def region_for(first_prob):
 class TestContested(unittest.TestCase):
     def test_a_weak_top_country_is_contested_by_the_next_other_country(self):
         contested = region_for(CONTESTED_PROB - 0.1)["contested"]
-        self.assertEqual(contested["country"], "Peru")
-        self.assertEqual(contested["rival"], "Bolivia")
+        self.assertEqual(contested["country"], "Colombia")
+        self.assertEqual(contested["rival"], "Brazil")
         self.assertEqual([(cell["lat"], cell["lon"]) for cell in contested["cells"]],
                          [TOP, RIVAL])
 
@@ -35,8 +35,8 @@ class TestContested(unittest.TestCase):
         self.assertIsNone(region_for(CONTESTED_PROB + 0.1)["contested"])
 
     def test_without_country_rows_nothing_is_contested(self):
-        self.assertIsNone(consensus([{"source": "prior", "country": "Peru", "weight": 0.5,
-                                      "lat": 1.0, "lon": 2.0}])["contested"])
+        self.assertIsNone(consensus([{"source": "sites", "country": "Colombia", "weight": 0.5,
+                                      "lat": 1.0, "lon": 2.0, "site": "x"}])["contested"])
 
 
 class TestPointTools(unittest.TestCase):
@@ -89,8 +89,8 @@ class TestContestedRadius(unittest.TestCase):
 
     def test_the_reach_stops_at_the_largest_radius(self):
         far = {"top": {"q.jpg": [
-            {"country": "Peru", "prob": 0.4, "lat": TOP[0], "lon": TOP[1]},
-            {"country": "Bolivia", "prob": 0.3, "lat": -40.0, "lon": 120.0}]}}
+            {"country": "Colombia", "prob": 0.4, "lat": TOP[0], "lon": TOP[1]},
+            {"country": "Brazil", "prob": 0.3, "lat": -40.0, "lon": 120.0}]}}
         from geochallenge.agent.region import rows_from
         points, tools = [], {}
         tool_points({"lat": TOP[0], "lon": TOP[1]}, points, ["country", "q.jpg"], tools)
@@ -100,7 +100,7 @@ class TestContestedRadius(unittest.TestCase):
         self.assertEqual(final["location"]["uncertainty_km"], loop.RADIUS_MAX_KM)
 
     def test_a_wider_claimed_radius_is_kept(self):
-        final = self.final(TOP, "prior", CONTESTED_PROB - 0.1, radius=900)
+        final = self.final(TOP, "scan", CONTESTED_PROB - 0.1, radius=900)
         self.assertEqual(final["location"]["uncertainty_km"], 900.0)
 
     def test_the_region_fallback_reaches_the_rival_when_contested(self):

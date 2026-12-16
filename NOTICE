@@ -14,7 +14,7 @@ Model weights downloaded at run time (not shipped in this repository)
 - StreetCLIP (geolocal/StreetCLIP), used by `country`: CC BY-NC 4.0, non-commercial.
 - SegFormer-b0 ADE20k (nvidia/segformer-b0-finetuned-ade-512-512), used for the
   sky/road mask: NVIDIA Source Code License, research and non-commercial use.
-- RoMa, MegaLoc, GeoCLIP, Crestline, RapidOCR/PaddleOCR and the plate detector
+- RoMa, MegaLoc, Crestline, RapidOCR/PaddleOCR and the plate detector
   carry their own licences; check each project before commercial use.
 
 Data fetched at run time

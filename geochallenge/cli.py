@@ -258,7 +258,7 @@ SCAN_TILE_GUESS_S = 90.0
 SCAN_MAX_AREA_TILES = 16  # covered tiles scanned in one run
 # Benchmark runs (2026-12-12): over 61 brain scans the place lay in the 5 x 5 tiles around
 # the best scanned tile 24 times, in a scanned tile only 10 times (the cells were city and
-# prior points; the place 8-60 km out); handed its own tile, solve found 5 of 10 such places
+# region-model points; the place 8-60 km out); handed its own tile, solve found 5 of 10 such places
 SCAN_AROUND_RINGS = 2
 SCAN_AROUND_NOTE = ("around_best: a ready scan of the 5 x 5 tiles around the best one "
                     "(covered tiles only). The place is more often 1-2 tiles from the best "
@@ -324,7 +324,7 @@ def cmd_scan(args):
     """VPR-only scan of candidate tiles: which one's Street View looks most like the photo.
 
     Tiles rank by their single best view ("top"). Examiner check (2026-12-11, two
-    benchmark photos; candidates = StreetCLIP top-1 city + GeoCLIP top cells, 200 panoramas
+    benchmark photos; candidates = StreetCLIP top-1 city + region-model cells, 200 panoramas
     a tile): the tile holding the place ranked first by top on both (1 of 5, 0.177 vs 0.152;
     1 of 3 with coverage, 0.197 vs 0.138); by mean of the best ten the first ranked second,
     behind a look-alike valley. 11-93 s a tile with the GPU free; a solve takes ~10 min."""
@@ -1153,29 +1153,6 @@ def _solve_candidates(args, stages):
                                 dmin=args.lm_dmin, dmax=args.lm_dmax)
 
 
-def cmd_prior(args):
-    try:
-        import geoclip  # noqa: F401  (lives only in .cache/venv_geo)
-    except ImportError:
-        if os.environ.get("GEOCHAL_PRIOR_CHILD"):  # already the venv_geo child: do not respawn
-            raise RuntimeError("geoclip is not importable in this environment "
-                               f"({sys.prefix}); rebuild it with `bash setup.sh --all`")
-        # Same routing as the agent loop: re-run this command in the terrain venv.
-        from .agent.loop import Executor
-        image = os.path.abspath(args.image)  # the child runs with cwd = project root
-        tokens = ["prior", image, "--top", str(args.top)]
-        tokens += ["--bbox", args.bbox] if args.bbox else []
-        tokens += ["--target", args.target] if args.target else []
-        result = Executor()._prior(tokens)
-        if isinstance(result, dict) and set(result) == {"error"}:
-            raise RuntimeError(result["error"])  # main() reports it and exits 1, as before
-        return result, None
-    from .prior import gallery_prior
-    bbox = tuple(float(value) for value in args.bbox.split(",")) if args.bbox else None
-    target = tuple(float(value) for value in args.target.split(",")) if args.target else None
-    return gallery_prior(args.image, top=args.top, target=target, bbox=bbox), None
-
-
 def cmd_render_skyline(args):
     from .render import render_skyline
     lat, lon = (float(value) for value in args.at.split(","))
@@ -1539,14 +1516,6 @@ def build_parser():
     p.add_argument("--ref-pano", help="Google user photosphere id to verify against")
     p.set_defaults(func=cmd_verify)
 
-    p = sub.add_parser("prior", parents=[common],
-                       help="GeoCLIP prior over its photo-location gallery")
-    p.add_argument("image")
-    p.add_argument("--bbox", help="only the locations inside south,west,north,east")
-    p.add_argument("--target", help="lat,lon to report rank/probability for")
-    p.add_argument("--top", type=int, default=10)
-    p.set_defaults(func=cmd_prior)
-
     p = sub.add_parser("render-skyline", parents=[common],
                        help="draw the DEM silhouette over a photo and score it")
     p.add_argument("image")
@@ -1846,8 +1815,10 @@ def build_parser():
                         "TOOL:auto runs only when it can add something (sites:auto: when "
                         "ris/lens left it a place to test), a bare tool always runs")
     p.add_argument("--parallel-prelude", action="store_true",
-                   help="start prior as a child process once exif and country are done, "
-                        "on the CPU (or the GPU named by GEOCHAL_AUX_GPU), while ris runs")
+                   help="start the PARALLEL_PRELUDE tools as child processes once exif and "
+                        "country are done, on the CPU (or the GPU named by GEOCHAL_AUX_GPU), "
+                        "while ris runs; that list is empty at present, so this changes "
+                        "nothing (kept so existing command lines still parse)")
     p.set_defaults(func=cmd_agent)
 
     p = sub.add_parser("session",

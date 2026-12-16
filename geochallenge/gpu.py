@@ -8,8 +8,8 @@ context costs a few hundred MB), runs its free-memory check under the lock, and 
 lock while its models sit in VRAM:
 
 - heavy users (the matcher worker, Crestline) take the lock exclusively;
-- small models (StreetCLIP, GeoCLIP) take it shared: they may share the GPU with each
-  other, never with a heavy user.
+- small models (StreetCLIP) take it shared: they may share the GPU with each other,
+  never with a heavy user.
 
 A user that cannot get the lock within ``GEOCHAL_GPU_LOCK_WAIT`` seconds (heavy, default
 540) or ``GEOCHAL_GPU_LOCK_WAIT_SMALL`` (small, default 20) runs on the CPU instead. The
@@ -30,7 +30,7 @@ import time
 HEAVY_WAIT = 540.0
 SMALL_WAIT = 20.0
 # A waiting worker must still answer its parent's load request in time (matcher 900 s,
-# the StreetCLIP worker 600 s including its model load, the prior child 600 s).
+# the StreetCLIP worker 600 s including its model load).
 HEAVY_WAIT_MAX = 600.0
 SMALL_WAIT_MAX = 300.0
 POLL = 0.25

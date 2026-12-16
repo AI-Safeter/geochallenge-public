@@ -308,14 +308,11 @@ class TestConfirmRule(AgentCase):
 
 
 class TestRegionShapes(AgentCase):
-    """Finding 2: region fusion reads the real country/prior/sites outputs."""
+    """Finding 2: region fusion reads the real country/sites outputs."""
 
     COUNTRY = {"count": 1, "top": {"/x/query.jpg": [
         {"country": "Czechia", "prob": 0.4, "lat": 50.08, "lon": 12.43},
         {"country": "Austria", "prob": 0.2, "lat": 48.21, "lon": 14.37}]}}
-    PRIOR = {"top": [{"lat": 49.6, "lon": 13.9, "prob": 0.01},
-                     {"lat": 48.9, "lon": 14.6, "prob": 0.008}],
-             "cumulative_mass": [["CZ", 0.3], ["AT", 0.1]]}
     SITE = {"name": "Chrochtalná", "lat": 49.46, "lon": 14.77, "best": 40.0, "support": 2,
             "label": "Chrochtalná, okres Fiktivní, Kraj Smyšlený, Oblast Vymyšlená, Česko"}
 
@@ -323,12 +320,6 @@ class TestRegionShapes(AgentCase):
         rows = rows_from("country q.jpg", self.COUNTRY)
         self.assertEqual([row["country"] for row in rows], ["Czechia", "Austria"])
         self.assertEqual(rows[0]["lat"], 50.08)
-
-    def test_gallery_prior_gets_countries(self):
-        rows = rows_from("prior q.jpg", self.PRIOR)
-        self.assertEqual(rows[0]["country"], "Czechia")  # nearest-city country of the cell
-        self.assertEqual(rows[0]["lat"], 49.6)
-        self.assertIn({"source": "prior", "country": "Austria", "weight": 0.1}, rows)
 
     def test_canon_country_maps_codes_and_local_names(self):
         for name, english in (("CZ", "Czechia"), ("Česko", "Czechia"),
@@ -338,12 +329,13 @@ class TestRegionShapes(AgentCase):
             self.assertEqual(canon_country(name), english, name)
 
     def test_local_site_label_fuses_and_gives_a_cell(self):
-        rows = (rows_from("country q.jpg", self.COUNTRY) + rows_from("prior q.jpg", self.PRIOR)
+        rows = (rows_from("country q.jpg", self.COUNTRY)
                 + rows_from("sites q.jpg --out o", {"sites": [self.SITE]}))
         region = consensus(rows)
         self.assertEqual(region["rejected"], [])
         self.assertEqual(region["country"], "Czechia")
-        self.assertEqual(region["cell"], {"lat": 49.6, "lon": 13.9})
+        self.assertEqual(region["sources"], ["country", "sites"])
+        self.assertEqual(region["cell"], {"lat": 49.46, "lon": 14.77})  # the site's cell
 
     def test_sites_kept_when_no_region_list_exists(self):
         region = consensus(rows_from("sites q.jpg --out o", {"sites": [self.SITE]}))
@@ -485,24 +477,7 @@ class TestSolveGuard(AgentCase):
 
 
 class TestNits(AgentCase):
-    """Finding 11: absolute image path for the prior child; prelude step numbers."""
-
-    def test_prior_child_gets_an_absolute_image_path(self):
-        from geochallenge.agent.loop import Executor
-        cwd = os.getcwd()
-        os.chdir(self.tmp)
-        self.addCleanup(os.chdir, cwd)
-        real_exists = os.path.exists
-        seen = {}
-
-        def fake_run(argv, **kwargs):
-            seen["argv"], seen["cwd"] = argv, kwargs.get("cwd")
-            return mock.Mock(stdout='{"top": []}', stderr="")
-        with mock.patch("os.path.exists", side_effect=lambda path: path.endswith(
-                os.path.join("venv_geo", "bin", "python")) or real_exists(path)), \
-                mock.patch("subprocess.run", side_effect=fake_run):
-            Executor()._prior(["prior", "query.jpg", "--top", "5"])
-        self.assertEqual(seen["argv"][3:], ["prior", self.image, "--top", "5"])
+    """Finding 11: prelude step numbers."""
 
     def test_unregistered_prelude_tool_costs_no_step(self):
         final, calls = self.run_script([done("NONE")], [{"camera": "x"}],

@@ -357,7 +357,7 @@ class TestSitesGate(unittest.TestCase):
     def test_prelude_items(self):
         self.assertEqual(prelude_item("sites:auto"), ("sites", True))
         self.assertEqual(prelude_item(" exif "), ("exif", False))
-        self.assertEqual(PRELUDE_TOOLS, ("exif", "country", "ocr", "ris", "lens", "prior"))
+        self.assertEqual(PRELUDE_TOOLS, ("exif", "country", "ocr", "ris", "lens"))
         default = cli.build_parser().parse_args(["agent", "q.jpg", "--out", "o"])
         self.assertEqual(tuple(default.prelude.split(",")), PRELUDE_TOOLS)
         self.assertFalse(default.parallel_prelude)
@@ -395,7 +395,7 @@ class TestFastPrelude(Case):
                                                done("NONE")])
         # the prelude: no lens without a key, no sites after a placed ris lead; the brain
         # may still run sites itself (it never ran, so it is no repeat)
-        self.assertEqual(calls, ["exif", "country", "ocr", "ris", "prior", "sites"])
+        self.assertEqual(calls, ["exif", "country", "ocr", "ris", "sites"])
         skipped = [entry for entry in trace(self.out) if entry["phase"] == "prelude_skipped"]
         self.assertEqual([entry["tool"] for entry in skipped], ["lens", "sites"])
         self.assertIn("already placed", skipped[1]["reason"])
@@ -404,7 +404,7 @@ class TestFastPrelude(Case):
         self.assertIn("PRELUDE SKIPPED:", prompt)
         self.assertIn("- sites: ris already placed", prompt)
         steps = [entry["step"] for entry in trace(self.out) if entry["phase"] == "prelude"]
-        self.assertEqual(steps, [0, 1, 2, 3, 4])  # a skip costs no step
+        self.assertEqual(steps, [0, 1, 2, 3])  # a skip costs no step
         self.assertNotIn("repeat", [entry["phase"] for entry in trace(self.out)])
 
     def test_sites_runs_when_ris_left_it_something(self):
@@ -447,33 +447,55 @@ class FakeJob:
         self.cancelled = True
 
 
+DEFAULT_PARALLEL_PRELUDE = loop.PARALLEL_PRELUDE  # before any patch
+
+
 class TestParallelPrelude(Case):
-    def test_prior_starts_once_country_has_run_and_is_read_in_order(self):
+    # PARALLEL_PRELUDE is empty since the `prior` tool was retired: the machinery is
+    # tested with a stand-in member (ocr)
+    def setUp(self):
+        super().setUp()
+        for patcher in (mock.patch.object(loop, "PARALLEL_PRELUDE", ("ocr",)),
+                        mock.patch.object(loop, "_ocr_available", return_value=True),
+                        mock.patch.object(loop, "_lens_available", return_value=False)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_child_starts_once_country_has_run_and_is_read_in_order(self):
         # country decides the orientation, so the children (which read pixels) wait for it
         log, jobs = [], []
 
         def start(tokens):
-            jobs.append(FakeJob(log, tokens, {"top": {}, "tool": tokens[0]}))
+            jobs.append(FakeJob(log, tokens, {"items": [], "tool": tokens[0]}))
             return jobs[-1]
 
         def execute(tokens):
             log.append(("run", tokens[0]))
             return {"ok": True}
-        with mock.patch.object(loop, "_ocr_available", return_value=True), \
-                mock.patch.object(loop, "_lens_available", return_value=False):
-            run_agent(self.image, self.out, max_steps=2, llm=ScriptedLLM([done("NONE")]),
-                      execute=execute, prelude=("exif", "country", "ris", "prior"),
-                      parallel_prelude=True, background=start, tool_timeout=900,
-                      registry=brain_registry(vision=False))
+        run_agent(self.image, self.out, max_steps=2, llm=ScriptedLLM([done("NONE")]),
+                  execute=execute, prelude=("exif", "country", "ris", "ocr"),
+                  parallel_prelude=True, background=start, tool_timeout=900,
+                  registry=brain_registry(vision=False))
         self.assertEqual([entry[:2] for entry in log],
-                         [("run", "exif"), ("run", "country"), ("start", "prior"),
-                          ("run", "ris"), ("wait", "prior")])
+                         [("run", "exif"), ("run", "country"), ("start", "ocr"),
+                          ("run", "ris"), ("wait", "ocr")])
         self.assertLessEqual(log[4][2], 900)
         entries = [entry for entry in trace(self.out) if entry["phase"] == "prelude"]
         self.assertEqual([entry["command"].split()[0] for entry in entries],
-                         ["exif", "country", "ris", "prior"])
+                         ["exif", "country", "ris", "ocr"])
         self.assertTrue(entries[3]["parallel"])
         self.assertEqual([entry["step"] for entry in entries], [0, 1, 2, 3])
+
+    def test_the_default_list_starts_no_child(self):
+        self.assertEqual(DEFAULT_PARALLEL_PRELUDE, ())
+        log = []
+        with mock.patch.object(loop, "PARALLEL_PRELUDE", DEFAULT_PARALLEL_PRELUDE):
+            run_agent(self.image, self.out, max_steps=1, llm=ScriptedLLM([done("NONE")]),
+                      execute=lambda tokens: log.append(("run", tokens[0])) or {},
+                      parallel_prelude=True,
+                      background=lambda tokens: log.append(("start", tokens[0])),
+                      registry=brain_registry(vision=False))
+        self.assertEqual(log, [("run", name) for name in PRELUDE_TOOLS if name != "lens"])
 
     def test_an_uncollected_child_is_stopped(self):
         log, jobs = [], []
@@ -486,7 +508,7 @@ class TestParallelPrelude(Case):
             time.sleep(0.4)
             return {}
         run_agent(self.image, self.out, max_steps=1, llm=ScriptedLLM([done("NONE")]),
-                  execute=slow, prelude=("ris", "prior"), parallel_prelude=True,
+                  execute=slow, prelude=("ris", "ocr"), parallel_prelude=True,
                   background=start, max_seconds=0.3, registry=brain_registry(vision=False))
         self.assertTrue(jobs[0].cancelled)
 
@@ -514,7 +536,7 @@ class TestParallelPrelude(Case):
         import subprocess
         proc = mock.Mock()
         proc.wait.side_effect = [subprocess.TimeoutExpired("x", 5), 0]
-        job = IsolatedRun(["prior", "q.jpg"], popen=lambda *args, **kwargs: proc)
+        job = IsolatedRun(["ocr", "q.jpg"], popen=lambda *args, **kwargs: proc)
         self.assertIn("exceeded 5s", job.wait(timeout=5)["error"])
         proc.kill.assert_called_once()
 
@@ -793,7 +815,7 @@ class TestParallelChildCleanup(Case):
         for stop in (lambda job: job.cancel(), lambda job: job.wait(timeout=0.2)):
             if os.path.exists(pidfile):
                 os.remove(pidfile)
-            job = IsolatedRun(["prior", "q.jpg"], popen=popen)
+            job = IsolatedRun(["ocr", "q.jpg"], popen=popen)
             end = time.time() + 20
             while not os.path.exists(pidfile) and time.time() < end:
                 time.sleep(0.05)

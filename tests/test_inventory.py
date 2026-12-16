@@ -42,8 +42,6 @@ INVENTORY = {
 
 COUNTRY = {"top": {"/x/q.jpg": [{"country": "Austria", "prob": 0.5, "lat": 47.8, "lon": 13.0},
                                 {"country": "Germany", "prob": 0.3, "lat": 48.1, "lon": 11.6}]}}
-PRIOR = {"top": [{"lat": 47.3, "lon": 13.5, "prob": 0.02, "country": "Austria"}],
-         "cumulative_mass": [["AT", 0.4], ["DE", 0.3]]}
 OCR = {"items": [{"text": "LINDAU 12 km", "conf": 0.91, "script": "latin"}],
        "lines": ["LINDAU 12 km"], "joined": "LINDAU 12 km"}
 LINDAU_HITS = {"query": "Lindau, Germany", "count": 2, "hits": [
@@ -77,9 +75,9 @@ class LLMQuotaError(Exception):
     retry_after_s = 3600
 
 
-def tools(events=None, geocode=None, prior=None):
-    """A fake executor: canned country/prior/ocr/geocode results, real clue tables;
-    ``prior(tokens)`` answers prior calls when given."""
+def tools(events=None, geocode=None, canned=None):
+    """A fake executor: canned country/ocr/geocode results, real clue tables; ``canned``
+    (tool name -> result) replaces or adds a tool's answer."""
     calls = []
 
     def execute(tokens):
@@ -87,10 +85,10 @@ def tools(events=None, geocode=None, prior=None):
         if events is not None:
             events.append(tokens[0])
         name = tokens[0]
+        if name in (canned or {}):
+            return canned[name]
         if name == "country":
             return COUNTRY
-        if name == "prior":
-            return prior(tokens) if prior else PRIOR
         if name == "ocr":
             return OCR
         if name == "clues-to-countries":
@@ -118,10 +116,10 @@ class InventoryCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def agent(self, replies, prelude=("country", "prior", "ocr"), geocode=None, events=None,
-              prior=None, **kwargs):
+    def agent(self, replies, prelude=("country", "ocr"), geocode=None, events=None,
+              canned=None, **kwargs):
         brain = Brain(replies, events)
-        execute, calls = tools(events, geocode, prior)
+        execute, calls = tools(events, geocode, canned)
         kwargs.setdefault("vision", True)
         kwargs.setdefault("inventory", True)
         final = run_agent(self.image, self.out, max_steps=kwargs.pop("max_steps", 8),
@@ -185,7 +183,7 @@ class TestInventoryCall(InventoryCase):
         events = []
         final, brain, _calls = self.agent([json.dumps(INVENTORY)], events=events)
         self.assertEqual(events[0], "brain")
-        self.assertEqual(events[1:4], ["country", "prior", "ocr"])
+        self.assertEqual(events[1:3], ["country", "ocr"])
         first = brain.calls[0]
         self.assertEqual(first["attachments"], [os.path.join(self.out, "brain_view.jpg")])
         self.assertEqual(first["messages"][0]["content"], inv.INVENTORY_SYSTEM)
@@ -209,7 +207,7 @@ class TestInventoryCall(InventoryCase):
         self.assertEqual(error["reply"], "I see a street.")
         self.assertFalse(os.path.exists(os.path.join(self.out, "inventory.json")))
         self.assertIsNone(final["inventory"])
-        self.assertEqual([call[0] for call in calls], ["country", "prior", "ocr"])
+        self.assertEqual([call[0] for call in calls], ["country", "ocr"])
         self.assertEqual(len(brain.calls), 2)  # the run went on to its decision
 
     def test_a_failed_call_is_skipped(self):
@@ -233,7 +231,7 @@ class TestInventoryCall(InventoryCase):
         os.makedirs(os.path.join(self.out, "inventory.json"))  # the reply cannot be saved
         final, brain, calls = self.agent([json.dumps(INVENTORY), DONE])
         self.assertNotIn("invalid", final)
-        self.assertEqual([call[0] for call in calls], ["country", "prior", "ocr"])
+        self.assertEqual([call[0] for call in calls], ["country", "ocr"])
         error = next(item for item in self.trace() if item["phase"] == "inventory_error")
         self.assertIn("IsADirectoryError", error["error"])
         self.assertFalse(any(item.get("quota") for item in self.trace()))
@@ -319,17 +317,16 @@ class TestDerivedRun(InventoryCase):
     def test_derived_calls_cost_no_step_and_prelude_final_ignores_them(self):
         final, _brain, calls = self.agent([json.dumps(INVENTORY), DONE], geocode=self.GEOCODE)
         names = [call[0] for call in calls]
-        self.assertEqual(names, ["country", "prior", "ocr", "clues-to-countries",
-                                 "geocode-name"])
+        self.assertEqual(names, ["country", "ocr", "clues-to-countries", "geocode-name"])
         self.assertEqual(calls[-1], ["geocode-name", "Lindau, Germany"])
         derived = [item for item in self.trace() if item["phase"] == "derived"]
         self.assertEqual(len(derived), 2)
-        self.assertEqual({item["step"] for item in derived}, {3})
-        self.assertEqual(final["steps"], 4)  # 3 prelude steps + 1 decision
+        self.assertEqual({item["step"] for item in derived}, {2})
+        self.assertEqual(final["steps"], 3)  # 2 prelude steps + 1 decision
         # StreetCLIP's Austria before; the clue facts (.de domain, German) flip it after
         self.assertEqual(final["prelude_final"]["verdict"], "LEAD")
         self.assertEqual((final["prelude_final"]["location"]["lat"],
-                          final["prelude_final"]["location"]["lon"]), (47.3, 13.5))
+                          final["prelude_final"]["location"]["lon"]), (47.8, 13.0))
         self.assertEqual(final["region"]["country"], "Germany")
         self.assertIn("clues", final["region"]["sources"])
         with open(os.path.join(self.out, "final.json")) as handle:
@@ -343,44 +340,49 @@ class TestDerivedRun(InventoryCase):
         self.assertTrue(any(item["phase"] == "repeat" for item in self.trace()))
 
     def test_derived_rows_never_take_the_point_away(self):
-        # no StreetCLIP rows: the clues + prior-mass Germany has no tool-given point, so
-        # the answer keeps GeoCLIP's cell instead of losing its coordinates
+        # StreetCLIP lists Austria only, with its point; the derived clue and plate rows make
+        # Germany the multi-source leader of the table, but with no tool-given point, so
+        # the answer keeps StreetCLIP's Austria point instead of losing its coordinates
+        seen = dict(INVENTORY, plate={"colour": "white", "format": "", "text": "AB 123"})
+        canned = {"country": {"top": {"/x/q.jpg": [
+                      {"country": "Austria", "prob": 0.5, "lat": 47.8, "lon": 13.0}]}},
+                  "plate": {"candidates": [{"country": "Germany"}]}}
         lead = json.dumps({"thought": "t", "done": True, "verdict": "LEAD",
                            "location": {"name": "somewhere"}})
-        for replies, max_steps in (([json.dumps(INVENTORY), lead], 8),
-                                   ([json.dumps(INVENTORY)], 2)):  # budget: no decision
+        point = (47.8, 13.0)
+        for replies, max_steps in (([json.dumps(seen), lead], 8),
+                                   ([json.dumps(seen)], 2)):  # budget: no decision
             shutil.rmtree(self.out, True)
-            final, _brain, calls = self.agent(replies, prelude=("prior", "ocr"),
-                                              max_steps=max_steps)
+            final, _brain, calls = self.agent(replies, max_steps=max_steps, canned=canned)
             self.assertIn("clues-to-countries", [call[0] for call in calls])
+            self.assertIn(["plate", "AB 123"], calls)
             self.assertEqual(final["region"]["table"][0]["country"], "Germany")
-            # the town suffix still follows the multi-source Germany: a tool input
-            self.assertIn(["geocode-name", "Lindau, Germany"], calls)
-            point = (47.3, 13.5)
+            self.assertEqual(final["region"]["table"][0]["cells"], [])
+            # the town suffix follows the country the region kept: a tool input
+            self.assertIn(["geocode-name", "Lindau, Austria"], calls)
             self.assertEqual((final["prelude_final"]["location"]["lat"],
                               final["prelude_final"]["location"]["lon"]), point)
             self.assertEqual(final["verdict"], "LEAD", max_steps)
             self.assertEqual((final["location"]["lat"], final["location"]["lon"]), point)
         # and when the sign's town geocodes, its named_place lead gives the point
         shutil.rmtree(self.out, True)
-        final, _brain, _calls = self.agent([json.dumps(INVENTORY)], prelude=("prior", "ocr"),
-                                           max_steps=2, geocode=self.GEOCODE)
+        final, _brain, _calls = self.agent([json.dumps(seen)], max_steps=2, canned=canned,
+                                           geocode={"Lindau, Austria": LINDAU_HITS})
         self.assertEqual([record["kind"] for record in final["evidence"]],
                          ["named_place_ocr"])
         self.assertEqual((final["location"]["lat"], final["location"]["lon"]), LINDAU)
         self.assertEqual((final["prelude_final"]["location"]["lat"],
-                          final["prelude_final"]["location"]["lon"]), (47.3, 13.5))
+                          final["prelude_final"]["location"]["lon"]), point)
 
     def test_prelude_final_without_inventory(self):
         final, _brain, calls = self.agent([DONE], inventory=False)
-        self.assertEqual([call[0] for call in calls], ["country", "prior", "ocr"])
-        self.assertEqual(final["prelude_final"]["location"]["lat"], 47.3)
+        self.assertEqual([call[0] for call in calls], ["country", "ocr"])
+        self.assertEqual(final["prelude_final"]["location"]["lat"], 47.8)
         timed = dict(final["prelude_final"])
         self.assertIsInstance(timed.pop("seconds"), float)  # how long the prelude took
         self.assertEqual(timed, prelude_final(final["evidence"], [
             {"source": "country", "country": "Austria", "weight": 0.5, "lat": 47.8,
-             "lon": 13.0}, {"source": "prior", "country": "Austria", "weight": 0.02,
-                            "lat": 47.3, "lon": 13.5}]))
+             "lon": 13.0}]))
 
 
 # ---------------------------------------------------------------- T10: consensus
@@ -418,7 +420,7 @@ class TestCluesSource(unittest.TestCase):
                          [("Germany", 0.6)])
 
     def test_clues_can_outvote_streetclip_and_give_a_cell(self):
-        rows = (rows_from("country q.jpg", COUNTRY) + rows_from("prior q.jpg", PRIOR))
+        rows = rows_from("country q.jpg", COUNTRY)
         self.assertEqual(consensus(rows)["country"], "Austria")
         rows += rows_from("clues-to-countries", _clues("domain=www.example.de", "language=de"))
         region = consensus(rows)
@@ -426,72 +428,32 @@ class TestCluesSource(unittest.TestCase):
         self.assertEqual(region["cell"], {"lat": 48.1, "lon": 11.6})
 
     def test_a_leader_no_tool_placed_does_not_outvote_a_placed_top_country(self):
-        # the LEAD point must come from a tool: clues/plate/prior-mass rows carry none
-        rows = [{"source": "country", "country": "Bolivia", "weight": 0.4,
+        # the LEAD point must come from a tool: clues/plate/vocabulary rows carry none
+        rows = [{"source": "country", "country": "Brazil", "weight": 0.4,
                  "lat": -16.5, "lon": -68.1},
-                {"source": "prior", "country": "Peru", "weight": 0.5},
-                {"source": "plate", "country": "Peru", "weight": 0.8},
-                {"source": "clues", "country": "Peru", "weight": 0.6}]
+                {"source": "vocabulary", "country": "Colombia", "weight": 0.6},
+                {"source": "plate", "country": "Colombia", "weight": 0.8},
+                {"source": "clues", "country": "Colombia", "weight": 0.6}]
         region = consensus(rows)
-        self.assertEqual(region["table"][0]["country"], "Peru")  # the brain still sees it
-        self.assertEqual(region["country"], "Bolivia")
+        self.assertEqual(region["table"][0]["country"], "Colombia")  # the brain still sees it
+        self.assertEqual(region["country"], "Brazil")
         self.assertEqual(region["cell"], {"lat": -16.5, "lon": -68.1})
 
-    def test_the_latest_call_replaces_earlier_prior_cells_and_clues_rows(self):
-        first = rows_from("prior q.jpg", PRIOR, call="1 prior q.jpg")
-        boxed = rows_from("prior q.jpg --bbox 47,9,48,10", {"top": [
-            {"lat": 47.55, "lon": 9.7, "prob": 0.3, "country": "Germany"}],
-            "cumulative_mass": [["DE", 0.9]]}, call="5 prior q.jpg --bbox 47,9,48,10")
+    def test_the_latest_clues_call_replaces_earlier_clue_rows(self):
         clue_a = rows_from("clues-to-countries", _clues("plate_format=AA-000-AA"), call="6 a")
         clue_b = rows_from("clues-to-countries", _clues("domain=www.example.de"), call="7 b")
-        kept = latest_calls(first + clue_a + boxed + clue_b)
-        # the earlier prior call's cell goes; its per-country mass stays, as on main
-        self.assertEqual([(row["source"], row["country"], row.get("lat")) for row in kept],
-                         [("prior", "Austria", None), ("prior", "Germany", None),
-                          ("prior", "Germany", 47.55), ("prior", "Germany", None),
-                          ("clues", "Germany", None)])
+        country = rows_from("country q.jpg", COUNTRY)
+        kept = latest_calls(country + clue_a + clue_b)
+        self.assertEqual([(row["source"], row["country"]) for row in kept],
+                         [("country", "Austria"), ("country", "Germany"),
+                          ("clues", "Germany")])
         # a later call that yields no row (a wide tie) leaves the earlier one standing
         tie = rows_from("clues-to-countries", _clues("script=latin"), call="8 c")
         self.assertEqual(tie, [])
         self.assertEqual(latest_calls(clue_b + tie), clue_b)
-        # a box elsewhere moves no country: Austria keeps its mass, the query's GeoCLIP
-        # cell is replaced, so StreetCLIP's Austria point stands
-        region = consensus(rows_from("country q.jpg", COUNTRY) + first + boxed)
-        self.assertEqual(region["country"], "Austria")
-        self.assertEqual(region["cell"], {"lat": 47.8, "lon": 13.0})
-        # untagged rows (a prior on a crop or a reference photo) count and replace nothing
-        crop = rows_from("prior crop.jpg", {"top": [
-            {"lat": 50.1, "lon": 8.7, "prob": 0.4, "country": "Germany"}]})
-        self.assertEqual(latest_calls(first + crop), first + crop)
-        self.assertEqual(latest_calls(crop + boxed), crop + boxed)
-
-    def test_a_query_bbox_prior_moves_the_point_inside_the_country(self):
-        rows = rows_from("country q.jpg", COUNTRY) + rows_from("prior q.jpg", PRIOR,
-                                                                call="1 prior q.jpg")
-        self.assertEqual(consensus(rows)["cell"], {"lat": 47.3, "lon": 13.5})
-        boxed = rows_from("prior q.jpg --bbox 46.5,14.5,47.5,16", {"top": [
-            {"lat": 47.07, "lon": 15.44, "prob": 0.4, "country": "Austria"}],
-            "cumulative_mass": [["AT", 1.0]]}, call="5 prior q.jpg --bbox ...")
-        region = consensus(rows + boxed)
-        self.assertEqual(region["country"], "Austria")
-        self.assertEqual(region["cell"], {"lat": 47.07, "lon": 15.44})
-
-    def test_a_bbox_prior_elsewhere_keeps_the_worldwide_mass_and_its_sites(self):
-        # StreetCLIP lists Germany only; Austria is in the table through GeoCLIP's mass
-        country = rows_from("country q.jpg", {"top": {"/x/q.jpg": [
-            {"country": "Germany", "prob": 0.6, "lat": 48.1, "lon": 11.6}]}})
-        first = rows_from("prior q.jpg", PRIOR, call="1 prior q.jpg")
-        site = rows_from("sites q.jpg --out o", {"sites": [
-            {"name": "Hallstatt", "label": "Hallstatt, Oberösterreich, Österreich",
-             "lat": 47.56, "lon": 13.65, "support": 2, "best": 0.2}]})
-        swiss = rows_from("prior q.jpg --bbox 46,7,47.5,9.5", {"top": [
-            {"lat": 46.9, "lon": 8.2, "prob": 0.5, "country": "Switzerland"}],
-            "cumulative_mass": [["CH", 1.0]]}, call="6 prior q.jpg --bbox ...")
-        region = consensus(country + first + site + swiss)
-        self.assertEqual(region["rejected"], [])
-        austria = next(entry for entry in region["table"] if entry["country"] == "Austria")
-        self.assertEqual(austria["sources"], ["prior", "sites"])
-        self.assertNotIn((47.3, 13.5), austria["cells"])  # the replaced cell
+        # untagged rows (a replayed session log) count and replace nothing
+        untagged = rows_from("clues-to-countries", _clues("plate_format=AA-000-AA"))
+        self.assertEqual(latest_calls(untagged + clue_b), untagged + clue_b)
 
     def test_clues_and_named_places_never_confirm(self):
         command = "clues-to-countries --fact domain=www.example.de --fact language=de"
@@ -511,37 +473,6 @@ class TestCluesSource(unittest.TestCase):
         self.assertEqual(budget_final(evidence, [], region)["verdict"], "LEAD")
         self.assertFalse(set(inv.NAMED_PLACE_KM) & set(CONFIRMING_KINDS))
         self.assertEqual(CONFIRMING_KINDS, ("solver_found", "terrain_confirmed", "verify_pair"))
-
-
-class TestPriorCallsRun(InventoryCase):
-    """Only a prior on the query photo moves the cells; one on a crop stacks, as on main."""
-    CROP = {"top": [{"lat": 48.2, "lon": 16.37, "prob": 0.5, "country": "Austria"}],
-            "cumulative_mass": [["DE", 0.9]]}
-    BOXED = {"top": [{"lat": 47.07, "lon": 15.44, "prob": 0.4, "country": "Austria"}],
-             "cumulative_mass": [["AT", 1.0]]}
-
-    def prior(self, tokens):
-        if "crop1.jpg" in tokens[1]:
-            return self.CROP
-        return self.BOXED if "--bbox" in tokens else PRIOR
-
-    def test_a_crop_prior_stacks_and_moves_no_cell(self):
-        final, _brain, calls = self.agent([_command("prior OUT/crop1.jpg"), DONE],
-                                          inventory=False, prior=self.prior)
-        self.assertEqual(calls[-1], ["prior", os.path.join(self.out, "crop1.jpg")])
-        region = final["region"]
-        self.assertEqual(region["country"], "Austria")
-        self.assertEqual(region["cell"], {"lat": 47.3, "lon": 13.5})  # the query's cell
-        austria = next(entry for entry in region["table"] if entry["country"] == "Austria")
-        self.assertIn((48.2, 16.37), austria["cells"])  # the crop's rows are in the table
-
-    def test_a_later_query_bbox_prior_moves_the_cell_past_a_crop_prior(self):
-        final, _brain, _calls = self.agent(
-            [_command("prior OUT/crop1.jpg"),
-             _command("prior IMAGE --bbox 46.5,14.5,47.5,16"), DONE],
-            inventory=False, prior=self.prior)
-        self.assertEqual(final["region"]["country"], "Austria")
-        self.assertEqual(final["region"]["cell"], {"lat": 47.07, "lon": 15.44})
 
 
 # ---------------------------------------------------------------- T11: named_place
@@ -598,7 +529,7 @@ class TestNamedPlace(unittest.TestCase):
 
     def test_hit_outside_the_region_table_is_rejected(self):
         record, why = inv.named_place('geocode-name "Lindau, Germany"', LINDAU_HITS, READ,
-                                      ["Peru", "Bolivia"])
+                                      ["Colombia", "Brazil"])
         self.assertIsNone(record)
         self.assertIn("outside the region table", why)
         self.assertIsNone(inv.named_place('geocode-name "Lindau, Germany"', LINDAU_HITS,
@@ -663,7 +594,7 @@ class TestNamedPlaceRun(InventoryCase):
         lead = json.dumps({"thought": "t", "done": True, "verdict": "LEAD",
                            "location": {"name": "Lindau"}})
         final, _brain, _calls = self.agent([json.dumps(INVENTORY), lead],
-                                           prelude=("country", "prior"),
+                                           prelude=("country",),
                                            geocode=self.GEOCODE)
         self.assertEqual([record["kind"] for record in final["evidence"]],
                          ["named_place_vlm"])

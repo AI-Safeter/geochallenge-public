@@ -162,11 +162,10 @@ class TestThreadCap(unittest.TestCase):
         self.assertIs(seen[3], own)
 
     def test_worker_envs_carry_thread_cap(self):
-        from geochallenge.agent import loop
         from geochallenge.clues import country, deepmatch, ocr
         from geochallenge.providers import crestline
         launchers = (deepmatch.worker_env, country.worker_env, ocr.worker_env,
-                     crestline._env, loop._prior_env)
+                     crestline._env)
         with mock.patch.dict(os.environ):
             os.environ.pop("GEOCHAL_THREADS", None)
             for build in launchers:
@@ -374,7 +373,7 @@ class TestUprightArgs(unittest.TestCase):
 
 
 class TestRotationAndAuxFixes(unittest.TestCase):
-    """Review of the rotation fix: EXIF kept on the copy, FOV axis, prior respawn, aux GPU."""
+    """Review of the rotation fix: EXIF kept on the copy, FOV axis, aux GPU."""
 
     def _sideways(self, folder, focal_35mm=26):
         from PIL import Image
@@ -427,79 +426,6 @@ class TestRotationAndAuxFixes(unittest.TestCase):
             self.assertFalse(copy.get("gps"))
             self.assertEqual(copy.get("focal_35mm"), "26")
 
-    def test_prior_child_does_not_respawn_without_geoclip(self):
-        from geochallenge import cli
-        try:
-            import geoclip  # noqa: F401
-            self.skipTest("geoclip importable here")
-        except ImportError:
-            pass
-        args = cli.build_parser().parse_args(["prior", "x.jpg"])
-        with mock.patch.dict(os.environ, {"GEOCHAL_PRIOR_CHILD": "1"}), \
-                mock.patch("geochallenge.agent.loop.Executor._prior") as spawn:
-            with self.assertRaises(RuntimeError):
-                cli.cmd_prior(args)
-            spawn.assert_not_called()
-
-    def test_a_gallery_prior_keeps_only_the_photo_locations_inside_the_box(self):
-        # a benchmark check (2026-12-12): `prior --bbox` ignored the box without --grid and
-        # --grid failed on a missing DEM list; GeoCLIP's gallery inside the right country's
-        # box put a point within 3-5 km of the place in its top 5 on 2 of 11 photos
-        import numpy as np
-        from geochallenge import prior
-        coords = np.array([[10.0, 10.0], [50.0, 5.0], [11.0, 11.0], [12.0, 30.0]])
-        probs = np.array([0.1, 0.6, 0.2, 0.1])
-        kept, scaled, world = prior._in_box(coords, probs, (9.0, 9.0, 12.0, 12.0))
-        self.assertEqual(kept.tolist(), [[10.0, 10.0], [11.0, 11.0]])
-        self.assertAlmostEqual(world, 0.3)
-        self.assertEqual([round(value, 4) for value in scaled], [0.3333, 0.6667])
-        self.assertEqual(len(prior._in_box(coords, probs, (-5.0, -5.0, -1.0, -1.0))[0]), 0)
-
-    def test_gallery_top_rows_are_each_in_a_different_scan_tile(self):
-        # a benchmark replay (2026-12-12): three of an island box's top five were 100-300 m
-        # apart, one scan tile three times; the place lay just outside it
-        import numpy as np
-        from geochallenge import prior
-        coords = np.array([[15.1641, 23.348], [15.1638, 23.3478], [15.19, 23.37],
-                           [14.0, 23.3], [12.5, 23.5]])  # made-up places
-        probs = np.array([0.4, 0.3, 0.15, 0.1, 0.05])
-        rows = prior._top_rows(coords, probs, np.argsort(-probs), 3)
-        self.assertEqual([(row["lat"], row["lon"]) for row in rows],
-                         [(15.164, 23.348), (14.0, 23.3), (12.5, 23.5)])
-
-    def test_the_box_reaches_the_gallery_prior(self):
-        from geochallenge import cli
-        seen = {}
-
-        def gallery(image, top=10, target=None, bbox=None):
-            seen.update(bbox=bbox)
-            return {"top": []}
-        args = cli.build_parser().parse_args(["prior", "x.jpg", "--bbox", "-10,20,30,40"])
-        with mock.patch.dict(sys.modules, {"geoclip": mock.MagicMock()}), \
-                mock.patch("geochallenge.prior.gallery_prior", gallery):
-            cli.cmd_prior(args)
-        self.assertEqual(seen["bbox"], (-10.0, 20.0, 30.0, 40.0))
-
-    def test_prior_respawn_passes_absolute_image_and_raises_on_error(self):
-        from geochallenge import cli
-        try:
-            import geoclip  # noqa: F401
-            self.skipTest("geoclip importable here")
-        except ImportError:
-            pass
-        args = cli.build_parser().parse_args(["prior", "x.jpg", "--bbox", "-10,20,30,40"])
-        env = {key: value for key, value in os.environ.items() if key != "GEOCHAL_PRIOR_CHILD"}
-        with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch("geochallenge.agent.loop.Executor._prior",
-                           return_value={"cells": []}) as spawn:
-            self.assertEqual(cli.cmd_prior(args), ({"cells": []}, None))
-            tokens = spawn.call_args[0][0]
-            self.assertEqual(tokens[1], os.path.abspath("x.jpg"))
-            self.assertIn("-10,20,30,40", tokens)
-            spawn.return_value = {"error": "terrain venv (venv_geo) is not available"}
-            with self.assertRaises(RuntimeError):
-                cli.cmd_prior(args)
-
     def test_upright_copy_survives_unserialisable_exif(self):
         import tempfile
         from PIL import Image
@@ -542,17 +468,13 @@ class TestRotationAndAuxFixes(unittest.TestCase):
                 cli.cmd_agent(args)
             self.assertEqual(run.call_args[0][0], original)  # exif must read the original
 
-    def test_aux_gpu_is_opt_in_for_prior_and_crestline(self):
-        from geochallenge.agent import loop
+    def test_aux_gpu_is_opt_in_for_crestline(self):
         from geochallenge.providers import crestline
         with mock.patch.dict(os.environ):
             os.environ.pop("GEOCHAL_AUX_GPU", None)
             os.environ.pop("CUDA_VISIBLE_DEVICES", None)
-            self.assertNotIn("CUDA_VISIBLE_DEVICES", loop._prior_env("/tmp"))
             self.assertNotIn("CUDA_VISIBLE_DEVICES", crestline._env())
-            self.assertEqual(loop._prior_env("/tmp")["GEOCHAL_PRIOR_CHILD"], "1")
             os.environ["GEOCHAL_AUX_GPU"] = "2"
-            self.assertEqual(loop._prior_env("/tmp")["CUDA_VISIBLE_DEVICES"], "2")
             self.assertEqual(crestline._env()["CUDA_VISIBLE_DEVICES"], "2")
 
     def test_country_ranks_upright_pixels_under_original_keys(self):

@@ -1,14 +1,14 @@
 """Region evidence: turn tool results into one country table.
 
 A LEAD must be the consensus of what the tools say about the region, not one
-geocoded string. Sources are the StreetCLIP country table, the GeoCLIP prior,
-the candidate sites, plate/vocabulary hints and the clue tables
+geocoded string. Sources are the StreetCLIP country table (the only model
+source), the candidate sites, plate/vocabulary hints and the clue tables
 (``clues-to-countries``). Each row is ``{source, country, weight, lat, lon}``
 (plus ``call`` when the loop tags it); :func:`consensus` lets the country
 table choose the country, else keeps a country only when at least two
-independent sources support it, and otherwise falls back to the prior's top
-cell with an honest 750 km radius. What the brain sees is never a source by
-itself: its facts reach the table only through a clue-table result.
+independent sources support it, and otherwise claims no cell, only an honest
+750 km radius. What the brain sees is never a source by itself: its facts reach
+the table only through a clue-table result.
 """
 import math
 import re
@@ -76,7 +76,7 @@ def _known_country(text):
     if key in LOCAL_COUNTRY_NAMES:
         return LOCAL_COUNTRY_NAMES[key]
     by_name, by_code = _iso_tables()
-    if len(text.strip()) == 2 and text.strip().isupper():  # ISO alpha-2 (prior mass)
+    if len(text.strip()) == 2 and text.strip().isupper():  # ISO alpha-2 (clue tables)
         return by_code.get(text.strip())
     if key in by_name:
         return by_code[by_name[key]]
@@ -129,8 +129,8 @@ def country_at(lat, lon):
     return canon_country(code) if code else None
 
 
-SOURCE_WEIGHTS = {"prior": 1.0, "country": 1.2, "sites": 0.7, "plate": 0.8,
-                  "vocabulary": 0.6, "clues": 1.0}
+SOURCE_WEIGHTS = {"country": 1.2, "sites": 0.7, "plate": 0.8, "vocabulary": 0.6,
+                  "clues": 1.0}
 # clues-to-countries: its top countries share this much weight by score share; a tie at the
 # third place joins them, unless it is wider than CLUES_TIE_MAX (or runs off the listed
 # ranking): then only the countries strictly above the tie count, as the order inside a
@@ -139,11 +139,9 @@ CLUES_WEIGHT = 0.6
 CLUES_TOP = 3
 CLUES_TIE_MAX = 6
 CLUES_LISTED = 20   # clues_to_countries lists at most this many countries
-# sources whose latest tagged call replaces the earlier ones: the latest prior on the query
-# photo replaces the earlier ones' cells (a box prior adds no rows at all; the
-# per-country mass rows of every call stay, as on main), the latest clues-to-countries call
-# replaces every earlier clue row (no stacking of re-runs)
-LATEST_CALL_SOURCES = ("prior", "clues")
+# sources whose latest tagged call replaces the earlier ones: the latest clues-to-countries
+# call replaces every earlier clue row (no stacking of re-runs)
+LATEST_CALL_SOURCES = ("clues",)
 RADIUS_SITE_KM = 25.0
 RADIUS_COUNTRY_KM = 300.0
 RADIUS_REGION_KM = 750.0
@@ -216,9 +214,9 @@ def rows_from(command, result, call=None):
     """Evidence rows from one tool result: [{source, country, weight, lat, lon}].
 
     ``call`` tags the rows of LATEST_CALL_SOURCES, so :func:`consensus` replaces them by
-    the latest tagged call's (:func:`latest_calls`). The loop tags every clues-to-countries
-    call and a prior on the query photo only; untagged rows (a prior on a crop or a
-    reference photo) always count and replace nothing.
+    the latest tagged call's (:func:`latest_calls`). The loop tags every call; untagged
+    rows (a replayed session log) always count and replace nothing. A tool the toolkit no
+    longer has (the GeoCLIP ``prior`` of older logs) gives no row.
     """
     rows = _rows_from(command, result)
     if call is not None:
@@ -229,16 +227,13 @@ def rows_from(command, result, call=None):
 
 
 def _replaceable(row):
-    """A row a later call of its source replaces: every clue row, a prior's cells only."""
-    return row.get("call") is not None and (
-        row.get("source") == "clues"
-        or (row.get("source") == "prior" and row.get("lat") is not None))
+    """A row a later call of its source replaces: every tagged clue row."""
+    return row.get("call") is not None and row.get("source") in LATEST_CALL_SOURCES
 
 
 def latest_calls(rows):
     """``rows`` minus the replaceable rows (:func:`_replaceable`) of every tagged call but
-    the latest of its source: earlier clue rows and earlier query-prior cells go; prior
-    mass rows and untagged rows stay."""
+    the latest of its source: earlier clue rows go; untagged rows stay."""
     latest = {}
     for row in rows:
         if _replaceable(row):
@@ -276,24 +271,6 @@ def _rows_from(command, result):
                          "weight": float(row.get("prob") or 0.1),
                          "prob": row.get("prob"),
                          "lat": row.get("lat"), "lon": row.get("lon")})
-    elif name == "prior" and data.get("bbox"):
-        # `prior --bbox`: shares inside a box the brain typed (the box's country gets about
-        # all of it), not world-wide evidence; its cells are scan candidates, not a region
-        pass
-    elif name == "prior":
-        # cells first (consensus falls back to the first prior row's cell); the
-        # gallery prior gives no per-cell country, so take the nearest city's
-        for cell in (data.get("top") or [])[:5]:
-            if not isinstance(cell, dict) or cell.get("lat") is None:
-                continue
-            country = cell.get("country") or country_at(cell["lat"], cell.get("lon"))
-            rows.append({"source": "prior", "country": country,
-                         "weight": float(cell.get("prob") or 0.1),
-                         "lat": cell.get("lat"), "lon": cell.get("lon")})
-        for pair in (data.get("cumulative_mass") or [])[:5]:  # [[ISO code, mass], ...]
-            if isinstance(pair, (list, tuple)) and len(pair) == 2 and canon_country(pair[0]):
-                rows.append({"source": "prior", "country": canon_country(pair[0]),
-                             "weight": float(pair[1] or 0.0)})
     elif name == "sites":
         for site in (data.get("sites") or [])[:5]:
             country = site_country(site)
@@ -344,16 +321,17 @@ def _contested(rows):
                       if row.get("lat") is not None and row.get("lon") is not None]}
 
 
-def consensus(rows, prior_top=5):
+def consensus(rows):
     """Merge rows into one region table and decide what the LEAD may claim.
 
     Returns {table, rejected, country, sources, cell, site, radius_km,
-    agreement, input_country, contested}. A site country absent from the prior and country top lists is
-    rejected (when either exists). Without multi-source agreement (a country with
-    two sources and a point some tool gave) the prior's top cell is used with a
-    750 km radius ("region-level only"). The latest query-prior call's cells and the
-    latest clues call's rows replace earlier ones (:func:`latest_calls`). Rows are
-    region hints: nothing here confirms a place.
+    agreement, input_country, contested}. A site country absent from the country
+    model's top list is rejected (when that list exists). StreetCLIP's top country
+    stands unless another country has more sources and more weight; without it,
+    multi-source agreement (a country with two sources and a point some tool gave)
+    decides, and otherwise no cell is claimed, only a 750 km radius. The latest clues
+    call's rows replace earlier ones (:func:`latest_calls`). Rows are region hints:
+    nothing here confirms a place.
     """
     rows = latest_calls(rows)
 
@@ -362,13 +340,7 @@ def consensus(rows, prior_top=5):
                  if row["source"] == source]
         return list(dict.fromkeys(name for name in names if name))[:limit]
 
-    # prior cells (rows with lat/lon; the per-country mass rows carry none): the query
-    # photo's own (tagged) cells first, then any untagged ones (a prior on a crop)
-    prior_rows = sorted((row for row in rows if row["source"] == "prior"
-                         and row.get("lat") is not None),
-                        key=lambda row: row.get("call") is None)[:prior_top]
-    prior_countries = countries_of("prior", 2 * prior_top)
-    allowed = set(prior_countries) | set(countries_of("country", 5))
+    allowed = set(countries_of("country", 5))
 
     table = {}
     rejected = []
@@ -378,7 +350,7 @@ def consensus(rows, prior_top=5):
             continue
         if row["source"] == "sites" and allowed and country not in allowed:
             rejected.append({"country": country, "site": row.get("site"),
-                             "reason": "country absent from prior and country top lists"})
+                             "reason": "country absent from the country model's top list"})
             continue
         key = country.lower()
         entry = table.setdefault(key, {"country": country, "sources": [],
@@ -402,9 +374,9 @@ def consensus(rows, prior_top=5):
 
     ranked = sorted(table.values(), key=lambda entry: (-len(entry["sources"]),
                                                       -entry["weight"]))
-    # a multi-source country wins only with a point a tool gave (clues, plate, vocabulary
-    # and prior-mass rows carry none): else the next one that has one, else the prior's
-    # top cell, so rows without coordinates never take the region point away
+    # a multi-source country wins only with a point a tool gave (clues, plate and
+    # vocabulary rows carry none): else the next one that has one, else no cell, so rows
+    # without coordinates never take the region point away
     multi = [entry for entry in ranked if len(entry["sources"]) >= 2]
     supported = [entry for entry in multi
                  if entry["site_cell"] or entry["country_cell"] or entry["cells"]]
@@ -414,12 +386,11 @@ def consensus(rows, prior_top=5):
     result = {"table": ranked, "rejected": rejected, "country": None,
               "sources": [], "cell": None, "site": None, "radius_km": None,
               "agreement": "none", "input_country": None, "contested": _contested(rows)}
-    # StreetCLIP's top country (`country`) outranks GeoCLIP's prior when the two disagree,
-    # and GeoCLIP may then only choose the cell INSIDE that country, unless another
-    # country beats it on both counts: more sources AND more weight. (A Russian street
-    # backed by sites, StreetCLIP's #2 and most of the prior mass must not lose to
-    # StreetCLIP's #1 alone.) A leader no tool gave coordinates (clues, plate, vocabulary
-    # and prior-mass rows carry none) does not outvote a top country that has a cell: the
+    # StreetCLIP's top country (`country`, the only model source) stands, with its own
+    # site or city cell, unless another country beats it on both counts: more sources AND
+    # more weight. (A street backed by sites, clues and StreetCLIP's #2 must not lose to
+    # StreetCLIP's #1 alone.) A leader no tool gave coordinates (clues, plate and
+    # vocabulary rows carry none) does not outvote a top country that has a cell: the
     # LEAD point must come from a tool result.
     country_rows = [row for row in rows if row["source"] == "country"
                     and canon_country(row.get("country"))]
@@ -433,14 +404,9 @@ def consensus(rows, prior_top=5):
     if country_rows and not outvoted:
         country = canon_country(country_rows[0]["country"])
         cell = entry.get("site_cell") or entry.get("country_cell")
-        inside = [row for row in prior_rows
-                  if canon_country(row.get("country")) == country
-                  and row.get("lat") is not None]
-        if inside:
-            cell = (inside[0]["lat"], inside[0]["lon"])
         result.update({"country": country, "input_country": country,
                        "sources": entry.get("sources") or ["country"],
-                       "agreement": "country model's top country (prior picks the cell)",
+                       "agreement": "country model's top country",
                        "radius_km": RADIUS_COUNTRY_KM})
         if cell:
             result["cell"] = {"lat": cell[0], "lon": cell[1]}
@@ -460,12 +426,7 @@ def consensus(rows, prior_top=5):
         result["radius_km"] = (RADIUS_SITE_KM if winner["site"]
                                and (winner["site_score"] or 0) >= FRAC50_THRESHOLD
                                else RADIUS_COUNTRY_KM)
-    else:
-        cell = prior_rows[0] if prior_rows else None
-        if cell and cell.get("lat") is not None:
-            result["cell"] = {"lat": cell["lat"], "lon": cell["lon"]}
-            result["country"] = cell.get("country")
-            result["agreement"] = "none (region-level only)"
+    else:  # no country model row and no placed multi-source country: no cell to claim
         result["radius_km"] = RADIUS_REGION_KM
     result["input_country"] = multi[0]["country"] if multi else result["country"]
     return result

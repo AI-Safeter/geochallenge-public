@@ -1,4 +1,6 @@
-# .cache/venv_geo : GeoCLIP (`prior`) and Crestline (terrain tools).
+# .cache/venv_geo : Crestline (terrain tools). geoclip is no longer imported (the `prior`
+# tool was retired); its pin stays until a fresh build shows Crestline needs none of
+# the packages it brings in.
 torch==2.11.0
 torchvision==0.26.0
 geoclip==1.2.3

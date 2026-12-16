@@ -342,31 +342,6 @@ class TestSmallModels(LockTestCase):
         self.assertEqual(country_worker._device(FakeTorch(available=False)), "cpu")
         self.free(heavy)
 
-    def test_geoclip_holds_the_lock_only_while_it_runs(self):
-        from geochallenge import prior
-        torch = FakeTorch()
-        with mock.patch.object(prior, "_torch", return_value=torch):
-            with prior._device() as device:
-                self.assertEqual(device, "cuda")
-                prior._MODELS["cuda"] = object()  # as if GeoCLIP sat in VRAM
-                with contextlib.redirect_stderr(io.StringIO()):
-                    self.assertIsNone(gpu.acquire(0, wait=0.2, label="matcher"))
-            self.assertNotIn("cuda", prior._MODELS)  # evicted before the lock went
-            self.assertEqual(torch.cuda.emptied, 1)
-            with gpu.acquire(0, wait=0, label="matcher") as lock:
-                self.assertTrue(lock.held)
-            heavy = self.holder()
-            with mock.patch.dict(os.environ, {"GEOCHAL_GPU_LOCK_WAIT_SMALL": "0.3"}), \
-                    contextlib.redirect_stderr(io.StringIO()):
-                with prior._device() as device:
-                    self.assertEqual(device, "cpu")
-            self.free(heavy)
-            with self.assertRaises(ValueError):  # a failing prior still lets go
-                with prior._device():
-                    raise ValueError("bad image")
-            with gpu.acquire(0, wait=0, label="matcher") as lock:
-                self.assertTrue(lock.held)
-
 
 class TestCrestline(LockTestCase):
     def setUp(self):

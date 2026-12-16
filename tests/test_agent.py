@@ -295,12 +295,12 @@ class TestValidateFinal(unittest.TestCase):
         self.assertEqual(validate_final({"verdict": "maybe"}, [], [])["verdict"], "LEAD")
 
     def test_false_confirmed_far_from_its_evidence_is_downgraded(self):
-        # a claimed CONFIRMED "central Norway" at 60.204,13.376 while the only
+        # a claimed CONFIRMED "central Iceland" at 60.204,13.376 while the only
         # evidence was a site at 60.4106,13.3873, ~23 km away (made-up places).
         evidence = [{"kind": "dense_margin", "place": "Example Mill", "lat": 60.4106,
                      "lon": 13.3873, "detail": "sites"}]
         final = validate_final({"verdict": "CONFIRMED",
-                                "location": {"name": "central Norway",
+                                "location": {"name": "central Iceland",
                                              "lat": 60.2040363,
                                              "lon": 13.3761239}},
                                evidence, [])
@@ -324,7 +324,7 @@ class TestValidateFinal(unittest.TestCase):
                      "lon": 13.39, "detail": "solve"}]
         final = validate_final(
             {"verdict": "CONFIRMED",
-             "location": {"name": "central Norway", "lat": 60.41, "lon": 13.39}},
+             "location": {"name": "central Iceland", "lat": 60.41, "lon": 13.39}},
             evidence, [],
             reverse_geocoder=lambda lat, lon: "Testby, Sweden")
         self.assertEqual(final["verdict"], "LEAD")
@@ -337,7 +337,7 @@ class TestValidateFinal(unittest.TestCase):
             {"verdict": "CONFIRMED",
              "location": {"name": "Testfield Tower", "lat": 53.2484, "lon": -7.9195}},
             evidence, [],
-            reverse_geocoder=lambda lat, lon: "Testfield, County Example, Ireland")
+            reverse_geocoder=lambda lat, lon: "Testfield, County Example, Croatia")
         self.assertEqual(final["verdict"], "CONFIRMED")
 
     def test_conflict_fixture_confirms_nothing_without_verify_pair(self):
@@ -357,7 +357,7 @@ class TestValidateFinal(unittest.TestCase):
         self.assertIn("conflict", final["missing"])
 
     def test_lead_gets_region_consensus_coordinates(self):
-        region = {"country": "Paraguay", "sources": ["country", "prior"], "site": None,
+        region = {"country": "Paraguay", "sources": ["country", "clues"], "site": None,
                   "cell": {"lat": -22.5, "lon": -61.0}, "radius_km": 300.0,
                   "agreement": "multi-source", "table": [], "rejected": []}
         final = validate_final({"verdict": "LEAD", "location": {"name": "Somewhere"}},
@@ -572,28 +572,22 @@ class TestExecutor(unittest.TestCase):
 
 
 class TestRegion(unittest.TestCase):
-    def test_rows_from_prior(self):
+    def test_a_retired_prior_result_gives_no_region_rows(self):
+        # GeoCLIP's `prior` was retired; an older log's prior step is no region evidence
         from geochallenge.agent.region import rows_from
-        prior_rows = rows_from("prior q.png", {"top": [
-            {"lat": -22.5, "lon": -61.0, "country": "Paraguay", "prob": 0.02}]})
-        self.assertEqual(prior_rows[0]["lat"], -22.5)
-
-    def test_a_box_prior_adds_no_region_rows(self):
-        # prior --bbox ranks GeoCLIP's locations inside a box the brain typed: its shares
-        # inside the box (about 1.0 for the box's country) are not world-wide evidence
-        from geochallenge.agent.region import rows_from
-        box = {"bbox": [1.0, 2.0, 3.0, 4.0], "box_world_mass": 0.01,
-               "top": [{"lat": 2.0, "lon": 3.0, "prob": 0.4}],
-               "cumulative_mass": [["NE", 0.98]]}
-        self.assertEqual(rows_from("prior q.png --bbox 1,2,3,4", box), [])
+        logged = {"top": [{"lat": -12.5, "lon": -61.5, "country": "Paraguay", "prob": 0.02}],
+                  "cumulative_mass": [["PY", 0.4]]}
+        self.assertEqual(rows_from("prior q.png", logged), [])
+        self.assertEqual(rows_from("prior q.png --bbox 1,2,3,4",
+                                   dict(logged, bbox=[1.0, 2.0, 3.0, 4.0])), [])
 
     def test_rows_from_sites_uses_label_country(self):
         from geochallenge.agent.region import rows_from
         rows = rows_from("sites q.png --out o", {"sites": [
             {"name": "Testfield Tower", "best": 1140,
-             "label": "Testfield Tower, County Example, Ireland",
+             "label": "Testfield Tower, County Example, Croatia",
              "lat": 53.2, "lon": -7.9}]})
-        self.assertEqual(rows[0]["country"], "Ireland")
+        self.assertEqual(rows[0]["country"], "Croatia")
         self.assertEqual(rows[0]["site"], "Testfield Tower")
 
     def test_a_site_whose_references_all_scored_zero_gives_no_region_row(self):
@@ -602,7 +596,7 @@ class TestRegion(unittest.TestCase):
             {"name": "Motion Picture Home", "best": 0.0, "label": "Motion Picture Home, France",
              "lat": 44.8, "lon": -0.6},
             {"name": "Testfield Tower", "best": 0.4,
-             "label": "Testfield Tower, County Example, Ireland", "lat": 53.2, "lon": -7.9}]})
+             "label": "Testfield Tower, County Example, Croatia", "lat": 53.2, "lon": -7.9}]})
         self.assertEqual([row["site"] for row in rows], ["Testfield Tower"])
 
     def test_rows_from_country_uses_city_coords(self):
@@ -616,62 +610,67 @@ class TestRegion(unittest.TestCase):
 
     def test_consensus_needs_two_sources(self):
         from geochallenge.agent.region import consensus
-        rows = [{"source": "prior", "country": "New Zealand", "weight": 0.7},
-                {"source": "sites", "country": "New Zealand", "weight": 0.3,
+        rows = [{"source": "clues", "country": "Estonia", "weight": 0.6},
+                {"source": "sites", "country": "Estonia", "weight": 0.3,
                  "lat": -43.6, "lon": 171.9, "site": "Example Creek"}]
         result = consensus(rows)
-        self.assertEqual(result["country"], "New Zealand")
+        self.assertEqual(result["country"], "Estonia")
         self.assertEqual(result["agreement"], "multi-source")
         self.assertEqual(result["cell"], {"lat": -43.6, "lon": 171.9})
 
     def test_consensus_rejects_lonely_site_country(self):
         from geochallenge.agent.region import consensus
-        rows = [{"source": "prior", "country": "Argentina", "weight": 0.02,
+        rows = [{"source": "country", "country": "Panama", "weight": 0.4,
                  "lat": -38.5, "lon": -63.5},
-                {"source": "sites", "country": "Norway", "weight": 0.5,
+                {"source": "sites", "country": "Iceland", "weight": 0.5,
                  "lat": 68.4, "lon": 15.2, "site": "Testvik"}]
         result = consensus(rows)
         self.assertEqual(len(result["rejected"]), 1)
-        self.assertEqual(result["rejected"][0]["country"], "Norway")
-        self.assertEqual(result["agreement"], "none (region-level only)")
-        self.assertEqual(result["radius_km"], 750.0)
+        self.assertEqual(result["rejected"][0]["country"], "Iceland")
+        self.assertEqual(result["country"], "Panama")
         self.assertEqual(result["cell"], {"lat": -38.5, "lon": -63.5})
+
+    def test_consensus_without_a_placed_agreement_claims_no_cell(self):
+        # no country model row and no multi-source country with a point: a region-level
+        # radius and no cell (only a tool-given point may become a LEAD's coordinates)
+        from geochallenge.agent.region import consensus
+        rows = [{"source": "sites", "country": "Iceland", "weight": 0.5,
+                 "lat": 68.4, "lon": 15.2, "site": "Testvik"},
+                {"source": "clues", "country": "Panama", "weight": 0.6},
+                {"source": "plate", "country": "Panama", "weight": 0.8}]
+        result = consensus(rows)
+        self.assertEqual(result["rejected"], [])
+        self.assertIsNone(result["cell"])
+        self.assertIsNone(result["country"])
+        self.assertEqual(result["agreement"], "none")
+        self.assertEqual(result["radius_km"], 750.0)
+        self.assertEqual(result["input_country"], "Panama")  # a tool input only
 
     def test_consensus_site_cell_matches_best_site(self):
         from geochallenge.agent.region import consensus
-        rows = [{"source": "prior", "country": "Ireland", "weight": 0.7},
-                {"source": "sites", "country": "Ireland", "weight": 0.5,
+        rows = [{"source": "clues", "country": "Croatia", "weight": 0.6},
+                {"source": "sites", "country": "Croatia", "weight": 0.5,
                  "lat": 53.2484, "lon": -7.9195, "site": "Testfield Tower", "score": 1140},
-                {"source": "sites", "country": "Ireland", "weight": 0.5,
+                {"source": "sites", "country": "Croatia", "weight": 0.5,
                  "lat": 52.7376, "lon": -6.4124,
                  "site": "National Heritage Office", "score": 6}]
         result = consensus(rows)
         self.assertEqual(result["site"], "Testfield Tower")
         self.assertEqual(result["cell"], {"lat": 53.2484, "lon": -7.9195})
 
-    def test_consensus_brain_country_beats_prior(self):
-        # StreetCLIP named one country while GeoCLIP's top cell lay in another;
-        # the LEAD must follow the best estimator, not the prior cell.
+    def test_consensus_country_model_top_keeps_its_own_cell(self):
+        # another single-source country may outweigh StreetCLIP's top one in the table;
+        # the region still follows StreetCLIP, with StreetCLIP's own point
         from geochallenge.agent.region import consensus
-        rows = [{"source": "prior", "country": "Canada", "weight": 0.08,
-                 "lat": 52.125, "lon": -106.375},
+        rows = [{"source": "clues", "country": "Hungary", "weight": 0.6},
                 {"source": "country", "country": "Australia", "weight": 0.41,
-                 "lat": -35.28, "lon": 149.13}]
+                 "lat": -30.5, "lon": 140.5}]
         result = consensus(rows)
+        self.assertEqual(result["table"][0]["country"], "Hungary")
         self.assertEqual(result["country"], "Australia")
-        self.assertEqual(result["cell"], {"lat": -35.28, "lon": 149.13})
+        self.assertEqual(result["agreement"], "country model's top country")
+        self.assertEqual(result["cell"], {"lat": -30.5, "lon": 140.5})
 
-    def test_consensus_prior_picks_cell_inside_brain_country(self):
-        from geochallenge.agent.region import consensus
-        rows = [{"source": "prior", "country": "Canada", "weight": 0.08,
-                 "lat": 52.125, "lon": -106.375},
-                {"source": "prior", "country": "Australia", "weight": 0.02,
-                 "lat": -35.3, "lon": 149.1},
-                {"source": "country", "country": "Australia", "weight": 0.41,
-                 "lat": -35.28, "lon": 149.13}]
-        result = consensus(rows)
-        self.assertEqual(result["country"], "Australia")
-        self.assertEqual(result["cell"], {"lat": -35.3, "lon": 149.1})
 
 
 if __name__ == "__main__":

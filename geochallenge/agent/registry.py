@@ -171,18 +171,6 @@ REGISTRY = (
          "searched over ~5400 GeoGuessr tips and `countries` ranks the countries "
          "they name, summed over the features. Hints only, never evidence.",
          'clue-search "yellow centre line" "white guardrail posts" "red soil"', "free"),
-    Tool("prior", "prior",
-         "GeoCLIP region prior: top cells with probabilities and per-country mass. "
-         "A hint, not a location (top-1 is within 750 km on 12/24 scenes). "
-         "country_points: per top country, the median of its cells (expected_km): the "
-         "point to copy when you know the country but nothing narrower; often far better "
-         "than a top cell in another country, sometimes worse than one in the same. "
-         "`prior IMAGE --bbox S,W,N,E` ranks GeoCLIP's photo locations inside a box (a "
-         "country, an island): candidate cells for `scan`, not points to claim (the box "
-         "was typed: claim the scan's top panorama) and no region evidence. Without a box, "
-         "the latest prior on IMAGE moves the region consensus cells (the per-country mass "
-         "of every call stays; a prior on a crop only adds rows).",
-         "prior {image}", "medium"),
     Tool("render_skyline", "render-skyline",
          "IMAGE OUTPUT: fits the DEM horizon of a candidate viewpoint to the photo's "
          "skyline and draws it over the photo (red: horizon, yellow: nearer ridge), with "
@@ -212,8 +200,8 @@ REGISTRY = (
          "a look, never evidence.",
          "streetview --lat LAT --lon LON --out {out}/sv1", "low"),
     Tool("scan", "scan",
-         "Rank candidate tiles before a solve: each --cell LAT,LON (copy them from prior "
-         "cells, StreetCLIP cities, geocode-name hits; at most 8) becomes a 0.12-degree "
+         "Rank candidate tiles before a solve: each --cell LAT,LON (copy them from "
+         "StreetCLIP cities, geocode-name hits; at most 8) becomes a 0.12-degree "
          "tile whose Google Street View is compared with the photo by VPR only (~30-70 s a "
          "tile, no matcher), ranked by each tile's most photo-like view. --area S,W,N,E "
          "instead covers a small territory, "
@@ -229,7 +217,7 @@ REGISTRY = (
          "View panoramas of one tile (at most 0.12 x 0.12 degrees) and returns the "
          "matching panorama's position; FOUND = the exact place, a confirming record. "
          "Needs no text or named site in the photo, only a tile that contains the place: "
-         "centre it on a tool point (a country city, a prior cell, a geocoded name); "
+         "centre it on a tool point (a country city, a geocoded name); "
          "`scan` ranks several candidate tiles first.",
          "solve {image} --bbox S,W,N,E --out {out}/solve", "high"),
     Tool("terrain_locate", "terrain-locate",
@@ -249,7 +237,7 @@ CROP_SEEN = (" The box is in pixels of the upright photo; the crop (written unde
 # Tools measured useless or harmful for the brain; the CLI commands stay for manual use.
 PRUNED = {
     # 64 benchmark street photos: its top cluster within 25 km 0 times, within 100 km
-    # once, median 2563 km (StreetCLIP 724, GeoCLIP 863); followed by a 15-17 min
+    # once, median 2563 km (StreetCLIP 724); followed by a 15-17 min
     # `sites` run, it gave the worst final of 2026-12-11 (3275 km, one osv5m photo)
     "wise": "lookalike Commons photos land far from the place (median 2563 km)",
 }

@@ -13,14 +13,13 @@ attachment (`--text-only`) every fact comes from a tool output.
 
 1. Start from the prelude (already run): `exif`, `ocr` (skipped without an
    OCR engine), `ris`, `lens` (Google; skipped without an API key, never retry
-   it), `country`, `prior`; run `sites` yourself when a page title names a
-   place. `ris --match` (not in the prelude) matches the rows: same_place rows
-   are leads; geocode their slug text, then look for rivals. Read the TIME line: a slow tool is
-   refused when less than its cost + 60 s is left.
+   it) and `country`; run `sites` yourself when a page title names a place.
+   `ris --match` (not in the prelude) matches the rows: same_place rows are
+   leads; geocode their slug text, then look for rivals. Read the TIME line: a
+   slow tool is refused when less than its cost + 60 s is left.
 2. Keep at most 3 hypotheses, each naming the tool result behind it:
    "corridor: Lindenau halt 3/4, partial", "country: Peru 0.41".
-3. `country` (StreetCLIP) and `prior` (GeoCLIP) are region hints, never
-   locations (GeoCLIP top-1 was within 750 km on 12/24 validation scenes).
+3. `country` (StreetCLIP) is a region hint, never a location.
 4. Prefer the cheapest test that can kill a hypothesis.
 5. **CONFIRMED** needs >= 2 accepted references of one site AND no unscored
    rival. Only these records give it:
@@ -39,8 +38,8 @@ attachment (`--text-only`) every fact comes from a tool output.
    AMBIGUOUS is a LEAD. Anything else is a **LEAD**: say what is missing.
 6. Never report a guess as confirmed. Copy coordinates from a tool result,
    never from memory: a LEAD keeps coordinates copied from a tool result (a
-   `geocode-name` hit, a `country` city, a `prior` cell (not a `--bbox` one), a sites, corridor or
-   solve row, a scan `top_pano`); typed ones, and ones a tool only echoed
+   `geocode-name` hit, a `country` city, a sites, corridor or solve row, a
+   scan `top_pano`); typed ones, and ones a tool only echoed
    back (`reverse`, `osm`, `verify` given `--lat`), are dropped. A street
    name with a house number read in the photo: `geocode-name "STREET NUMBER,
    TOWN"` (often within a few hundred metres). A wide LEAD (a region or
@@ -77,8 +76,8 @@ python -m geochallenge verify QUERY REF --ref-lat LAT --ref-lon LON   # a lead
 ```
 
 `solve`: one tile around a tool point (a scan's best tile: in a session, copy a
-line of the scan's `solve_lines` rather than retyping a box; a country city, a prior
-cell, a named site). Never repeat a command: change the bbox, the site, the `--out`
+line of the scan's `solve_lines` rather than retyping a box; a country city, a
+named site). Never repeat a command: change the bbox, the site, the `--out`
 or the tool.
 
 ## Signs that name places: `corridor`

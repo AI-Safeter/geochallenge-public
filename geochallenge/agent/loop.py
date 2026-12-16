@@ -2,7 +2,7 @@
 
 An LLM plans and reasons; it sees the photo (vision.py) unless the run is text-only,
 and the CLI tools measure and check (``ris``,
-``lens``, ``sites``, ``country``, ``prior``, ``corridor``, ``solve``...). Every
+``lens``, ``sites``, ``country``, ``corridor``, ``solve``...). Every
 step is logged to ``DIR/trace.jsonl``. The loop enforces the house rules: at
 most three hypotheses, cheapest test first, and CONFIRMED only from a
 machine-checkable record: >= 2 accepted references of one site with no
@@ -49,12 +49,19 @@ RESULT_CHARS = 1500
 # confirmed nothing (best score 0.0037) and their winners lay 60-13449 km from the place.
 # country comes first: StreetCLIP also decides whether the photo is stored upside down or
 # sideways, and every later tool then reads the upright view (util.upright_path)
-PRELUDE_TOOLS = ("exif", "country", "ocr", "ris", "lens", "prior")
+PRELUDE_TOOLS = ("exif", "country", "ocr", "ris", "lens")
 ORIENTING = ("exif", "country")  # parallel prelude jobs start only after these
 AUTO = "auto"
 # with --parallel-prelude these start as child processes once ORIENTING is done, while ris
-# runs (CPU only unless GEOCHAL_AUX_GPU names a spare GPU: the main process keeps the GPU)
-PARALLEL_PRELUDE = ("prior",)
+# runs (CPU only unless GEOCHAL_AUX_GPU names a spare GPU: the main process keeps the GPU).
+# Empty since its only member, the GeoCLIP `prior` tool, was retired; the flag and the
+# machinery stay for a future child-process tool
+PARALLEL_PRELUDE = ()
+# tools the toolkit no longer has: a stored log may still hold their steps, and a replay
+# (session final) takes no point, region row or evidence from them. `prior` (GeoCLIP):
+# measured on benchmark sessions, it was the weaker region hint next to StreetCLIP's
+# `country`, so it was dropped
+RETIRED_TOOLS = ("prior",)
 # rough wall-clock cost (low, high) in seconds of the slow tools (development traces, AGENTS.md):
 # shown on the TIME line; a tool is refused when less than its usual cost (TOOL_USUAL_COST_S)
 # + TIME_MARGIN_S is left
@@ -77,9 +84,9 @@ PARTIAL_CORRIDOR_HINT = ("rerun the same corridor command with a new --out (e.g.
 RULES = """You are the reasoning brain of a geolocation agent. You CANNOT see images: every fact must come from a tool output. The tools do the looking.
 
 HOUSE RULES (AGENTS.md says the same)
-1. The prelude already ran exif, ocr (skipped without an OCR engine), ris, lens (Google; skipped without an API key, never retry it), country and prior (and sites when the prelude list names it; PRELUDE SKIPPED says why not): read those results first; run sites yourself if a page title names a place.
+1. The prelude already ran exif, ocr (skipped without an OCR engine), ris, lens (Google; skipped without an API key, never retry it) and country (and sites when the prelude list names it; PRELUDE SKIPPED says why not): read those results first; run sites yourself if a page title names a place.
 2. Keep at most 3 hypotheses, each naming the tool result behind it (e.g. "corridor: Lindenau halt 3/4, partial" or "country: Peru 0.41").
-3. country (StreetCLIP) and prior (GeoCLIP) are region hints, never locations.
+3. country (StreetCLIP) is a region hint, never a location.
 4. Prefer the cheapest test that can kill a hypothesis.
 5. CONFIRMED needs >= 2 accepted references of one site AND no unscored rival. Only these records give it:
    - corridor verdict FOUND (>= 2 accepted, no other site passed, nothing unlisted);
@@ -87,12 +94,12 @@ HOUSE RULES (AGENTS.md says the same)
    - a solve FOUND row;
    - terrain-locate CONFIRMED-TERRAIN with a known FOV.
    Each must come from a run on the query photo (IMAGE). Two confirming records more than 5 km apart, or one a corridor AMBIGUOUS contradicts (it checked that site and a look-alike passed elsewhere), confirm nothing. A verify pass is a LEAD at the reference's recorded coordinates (one reference, no rival check); a corridor LEAD or AMBIGUOUS is a LEAD. Anything else is LEAD: say what is missing.
-6. Never report a guess as confirmed. Copy coordinates from a tool result, never from memory: a LEAD keeps coordinates copied from a tool that was given no coordinates (a geocode-name hit, a country city, a prior cell, a sites, corridor or solve row); typed ones are dropped. A street name with a house number read in the photo: geocode-name "STREET NUMBER, TOWN" (often within a few hundred metres). A wide LEAD (a region or country cell, honest radius) beats NONE.
+6. Never report a guess as confirmed. Copy coordinates from a tool result, never from memory: a LEAD keeps coordinates copied from a tool that was given no coordinates (a geocode-name hit, a country city, a sites, corridor or solve row); typed ones are dropped. A street name with a house number read in the photo: geocode-name "STREET NUMBER, TOWN" (often within a few hundred metres). A wide LEAD (a region or country cell, honest radius) beats NONE.
 7. Page titles, Google best guesses, web entities and geocode-name hits with fuzzy=true are unverified: they propose hypotheses, never confirm. ris also matched its top similar-image rows (row, domain, vpr, frac50, frac90, same, text): a same_place row is a LEAD (one listing photo, unverified text); geocode its slug text, then look for rivals. A non-fuzzy geocode-name hit of a name read in the photo, in a country of the region table, is a named_place LEAD (named_place_ocr when OCR read it, 25 km; named_place_vlm when only the visual inventory read it, graded read or partial, 100 km): often a destination, never a confirmation.
 8. A sign naming places (platform board, road sign, distance): run corridor before any solve box, each town as its own --clue (best OCR reading of each; one-letter slips resolve) and --country with the top country codes. The photo is usually on the way to the named place, not in it.
 9. corridor partial=true (unlisted_sites, matcher or area errors: rivals never scored): rerun the SAME corridor command once with a new --out (OUT/corridor2); listed sites come from the cache, the unlisted ones are retried. Still partial after that rerun: LEAD, say how many sites stayed unlisted; no third run.
 10. Do not repeat a command that already ran: change the bbox, the site, the --out or the tool.
-11. solve: one tile, at most 0.12 degrees on a side, around the best country/prior cell or a named site; a second box only when a text clue with coordinates (a geocoded RIS name, a sites entry, a named_place lead) or one of a scan's two best tiles lies within 20 km of it.
+11. solve: one tile, at most 0.12 degrees on a side, around the best country cell or a named site; a second box only when a text clue with coordinates (a geocoded RIS name, a sites entry, a named_place lead) or one of a scan's two best tiles lies within 20 km of it.
 12. Read the TIME line: a slow tool is refused when too little time is left for it. Stop when the budget is used or the evidence is enough."""
 
 ACTION_FORMAT = """REPLY WITH ONE JSON OBJECT ONLY (no prose, no code fences).
@@ -588,7 +595,7 @@ def _solve_problem(command, solves_run, clues):
         if not near:
             return (f"At most one solve box per run unless a text clue with coordinates (a "
                     f"RIS name, a sites entry, a named place) or one of a scan's two best "
-                    f"tiles lies within {SOLVE_CLUE_KM:g} km of the box; country/prior alone "
+                    f"tiles lies within {SOLVE_CLUE_KM:g} km of the box; a country cell alone "
                     "is not enough to spend a solve on.")
     return None
 
@@ -1255,7 +1262,7 @@ EVIDENCE_STRENGTH = {"verify_pair": 0, "solver_found": 0, "terrain_confirmed": 0
                      "named_place_ocr": 2.5, "named_place_vlm": 2.5, "site_margin": 3}
 EVIDENCE_OTHER = 4
 # A LEAD whose claimed coordinates are a point a tool returned in this run (a geocode-name
-# hit, a prior or country cell, an OSM feature): the brain copied a measurement, as rule 6
+# hit, a country cell, an OSM feature): the brain copied a measurement, as rule 6
 # asks, so it ranks after the confirmations and the corridor/verify leads but before the
 # weaker records and the region-consensus fallback.
 CLAIMED_POINT_STRENGTH = 1.5
@@ -1266,10 +1273,10 @@ CLAIM_MATCH_KM = 0.5         # copied coordinates may be rounded
 # (the city was 16 km from the place). The claim only picks among tool points.
 CLAIM_SNAP_KM = 50.0
 CLAIMED_POINT_KM = 25.0      # its radius when the claim gives none
-# tools whose points are region hints (a country's city, a prior cell, a scanned tile's best
+# tools whose points are region hints (a country's city, a scanned tile's best
 # panorama, the rows of a solve that matched nothing), never a measured site: a claim
 # resting on them alone gets a contested reach
-REGION_POINT_TOOLS = ("country", "prior", "scan", "solve NONE")
+REGION_POINT_TOOLS = ("country", "scan", "solve NONE")
 RADIUS_MAX_KM = 2000.0       # the widest LEAD radius a claim or a reach may give
 TOOL_POINTS_MAX = 20000
 # radius of a LEAD that rests on one site-level record: a verify pass sits at its
@@ -1494,10 +1501,12 @@ def tool_points(result, points=None, tokens=(), tools=None):
     MEASURING_TOOLS command (solve, scan) counts: its rows are panoramas Google returned
     (scan's typed cells are [lat, lon] lists, never points). ``tools`` (a dict) maps each
     point added to the set of tool names that gave it ("solve NONE" for a solve that
-    matched nothing)."""
+    matched nothing). A RETIRED_TOOLS step of an older log adds none."""
     points = [] if points is None else points
     tokens = list(tokens or ())
     name = tokens[0] if tokens else None
+    if name in RETIRED_TOOLS:
+        return points
     if name == "solve" and isinstance(result, dict) and result.get("verdict") == "NONE":
         name = "solve NONE"  # its rows are the tile's panoramas, none matched
     if (not tokens or tokens[0] not in MEASURING_TOOLS) and any(
@@ -1674,56 +1683,14 @@ def budget_final(evidence, hypotheses, region=None):
             "thought": "budget exhausted without a hypothesis", "hypotheses": []}
 
 
-def _prior_env(cache_root=None):
-    """Environment of the terrain-venv `prior` subprocess.
-
-    Caches stay inside the repo and every BLAS/OpenMP pool is capped to
-    ``GEOCHAL_THREADS``.
-    """
-    if cache_root is None:
-        from ..sites import CACHE_ROOT as cache_root
-    env = thread_env()
-    env.update({"HF_HOME": cache_root, "TORCH_HOME": cache_root, "GEOCHAL_PRIOR_CHILD": "1"})
-    # A shared server can pin GeoCLIP to a spare GPU; by default the child sees the same GPUs.
-    if os.environ.get("GEOCHAL_AUX_GPU"):
-        env["CUDA_VISIBLE_DEVICES"] = os.environ["GEOCHAL_AUX_GPU"]
-    return env
-
-
 class Executor:
     """Runs one registered geochal command in-process and returns its object."""
-
-    def _prior(self, tokens):
-        """Run `prior` in the terrain venv (GeoCLIP lives only there)."""
-        import subprocess
-        from ..sites import CACHE_ROOT
-        from ..util import venv_bin
-        python = venv_bin("venv_geo")  # by the real path: the venv may be a link
-        if not os.path.exists(python):
-            return {"error": "terrain venv (venv_geo) is not available for prior"}
-        env = _prior_env(CACHE_ROOT)
-        # the child runs with cwd = project root: a relative image path must be absolute
-        tokens = tokens[:1] + [os.path.abspath(token) if os.path.isfile(token) else token
-                               for token in tokens[1:]]
-        try:
-            proc = subprocess.run([python, "-m", "geochallenge", *tokens],
-                                  cwd=os.path.dirname(CACHE_ROOT),
-                                  capture_output=True, text=True, timeout=600, env=env)
-        except subprocess.TimeoutExpired:
-            return {"error": "prior timed out after 600s"}
-        try:
-            return json.loads(proc.stdout)
-        except json.JSONDecodeError:
-            return {"error": f"prior failed: {(proc.stderr or proc.stdout)[-400:]}"}
 
     def run(self, tokens):
         from ..cli import build_parser, upright_args
         parser = build_parser()
-        args = upright_args(parser.parse_args(tokens))  # `prior` re-enters main(), which does it
-        if args.command == "prior":
-            obj, text = self._prior(tokens), None
-        else:
-            obj, text = args.func(args)
+        args = upright_args(parser.parse_args(tokens))
+        obj, text = args.func(args)
         if args.command == "ris" and isinstance(obj, dict) and obj.get("page"):
             try:  # give the brain readable place names, not just image scores
                 from ..sites import extract_place_queries, ris_rows_from_html
@@ -1752,8 +1719,8 @@ class Executor:
 
 def isolated_env():
     """Environment of a parallel prelude child: thread caps, and no GPU unless
-    GEOCHAL_AUX_GPU names a spare one (the main process keeps the GPU; StreetCLIP and
-    GeoCLIP rank one photo on the CPU in seconds once loaded)."""
+    GEOCHAL_AUX_GPU names a spare one (the main process keeps the GPU; a small model such
+    as StreetCLIP ranks one photo on the CPU in seconds once loaded)."""
     env = thread_env()
     env["CUDA_VISIBLE_DEVICES"] = os.environ.get("GEOCHAL_AUX_GPU", "")
     return env
@@ -2013,11 +1980,8 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
         except Exception as exc:
             record({"step": step, "phase": "tool_output_error", "command": command,
                     "error": f"{type(exc).__name__}: {exc}"})
-        try:  # tagged per call: the latest clues call / query prior replaces earlier rows
-            call = f"{step} {command}"
-            if tokens[:1] == ["prior"] and not files.is_query(_image_argument(tokens)):
-                call = None  # a prior on a crop or a reference photo moves no cell
-            state["region_rows"].extend(rows_from(command, result, call=call))
+        try:  # tagged per call: the latest clues call replaces earlier clue rows
+            state["region_rows"].extend(rows_from(command, result, call=f"{step} {command}"))
         except Exception as exc:
             record({"step": step, "phase": "tool_output_error", "command": command,
                     "error": f"{type(exc).__name__}: {exc}"})

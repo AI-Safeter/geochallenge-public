@@ -36,17 +36,10 @@ class TestVenvPaths(unittest.TestCase):
             self.assertEqual(ocr.venv_python(), self.real["venv_ocr"])
             self.assertEqual(deepmatch.venv_python(), self.real["venv"])
 
-    def test_prior_starts_the_terrain_venv_by_its_real_path(self):
-        from geochallenge.agent.loop import Executor
-        seen = []
-
-        def fake_run(argv, **_kwargs):
-            seen.append(argv[0])
-            return mock.Mock(stdout='{"rows": []}', stderr="")
-        with mock.patch.object(util, "CACHE_ROOT", self.cache), \
-                mock.patch("subprocess.run", fake_run):
-            Executor()._prior(["prior", "query.jpg"])
-        self.assertEqual(seen, [self.real["venv_geo"]])
+    def test_crestline_starts_the_terrain_venv_by_its_real_path(self):
+        from geochallenge.providers import crestline
+        with mock.patch.object(util, "CACHE_ROOT", self.cache):
+            self.assertEqual(crestline._crestline()[0], self.real["venv_geo"])
 
 
 if __name__ == "__main__":

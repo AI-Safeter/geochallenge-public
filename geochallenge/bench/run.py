@@ -48,7 +48,7 @@ HARNESS_OPTIONS = ("--out", "--max-seconds", "--max-steps")
 VERDICTS = ("CONFIRMED", "LEAD", "NONE")
 QUERY_RE = re.compile(r"^query(?:_[0-9a-f]{8,64})?\.jpg$")
 # helper environments the agent looks for under its own checkout's .cache
-HELPER_VENVS = {"venv_ocr": "the ocr prelude tool", "venv_geo": "prior and the terrain tools"}
+HELPER_VENVS = {"venv_ocr": "the ocr prelude tool", "venv_geo": "the terrain tools"}
 SHARED_CACHE = ("overpass",)  # per-machine state: server marks, back-offs, daily counts
 
 
@@ -290,7 +290,7 @@ def child_env(cache, base=None):
 
 def missing_helpers(cache_root=None):
     """Helper environments absent from the agent checkout's .cache (it runs from there, so
-    a worktree without them skips OCR and prior silently)."""
+    a worktree without them skips OCR and the terrain tools silently)."""
     cache_root = cache_root or util.CACHE_ROOT
     return [name for name in HELPER_VENVS
             if not os.path.exists(os.path.join(cache_root, name, "bin", "python"))]

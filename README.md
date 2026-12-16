@@ -35,8 +35,7 @@ machine-readable, so an agent can reason over it and a human can double-check it
   much their official Street View looks like the photo) and `solve` (match the photo
   against the official panoramas of one tile; FOUND is the exact panorama).
 - **Region hints**: StreetCLIP country ranking (each city point marked with whether
-  official Street View exists there) and a GeoCLIP gallery prior (optionally inside a
-  box). Hints, never answers.
+  official Street View exists there). Hints, never answers.
 - **Data providers**: Wikimedia Commons, Wikidata, OpenStreetMap (Overpass, Nominatim,
   and Photon for typo-tolerant search of OCR-read names), Wikipedia, Panoramax, Camptocamp.
 - **Shadow solver**: NOAA solar position plus observed shadow direction/length gives
@@ -54,7 +53,7 @@ stays inside the repository under `.cache/`.
 
 ```bash
 bash setup.sh                 # main environment + unit tests (~6 GB with torch)
-bash setup.sh --all --models  # + OCR, country, prior/terrain environments, weights (~12 GB more)
+bash setup.sh --all --models  # + OCR, country, terrain environments, weights (~12 GB more)
 source .cache/env.sh          # then: geochal --help
 python tools/build_clue_tables.py guidebook image_clue   # optional: the GeoGuessr tips
 ```
@@ -84,12 +83,11 @@ Several runs (two `agent` runs, or an agent and a manual `corridor`) can share o
 Each GPU user takes a file lock (`flock` on `.cache/locks/gpu<N>.lock`, one file per
 GPU) before its first CUDA call, checks free memory while it holds the lock, and keeps
 the lock while its models sit in VRAM. The matcher worker and Crestline lock the GPU
-for themselves. StreetCLIP (`country`) and GeoCLIP (`prior`) share it with each other,
-never with the matcher. A run that cannot get the lock in time runs on the CPU. While
-it waits it prints a `[gpu] ...` line on stderr; when the agent runs `prior` in its
-child process, that child's stderr is captured and the line is not shown. The kernel frees the lock when
-its holder exits, crashes or is killed, so no lock goes stale and nothing needs
-cleaning up. A matcher session lasts as long as its command (`scan` about a minute a
+for themselves. StreetCLIP (`country`) shares it with other small models, never with
+the matcher. A run that cannot get the lock in time runs on the CPU. While it waits it
+prints a `[gpu] ...` line on stderr. The kernel frees the lock when its holder exits,
+crashes or is killed, so no lock goes stale and nothing needs cleaning up. A matcher
+session lasts as long as its command (`scan` about a minute a
 tile, `sites` 5-17 min, `solve` about 10 min, `corridor` 10-12 min), so a second
 matcher command that starts in the middle waits `GEOCHAL_GPU_LOCK_WAIT`, then does all
 its matching on the CPU. `scan` (1080 s) and `solve` (1050 s) keep to a deadline and
@@ -98,11 +96,11 @@ then report a partial result rather than nothing.
 | variable | default | effect |
 |---|---|---|
 | `GEOCHAL_GPU_LOCK_WAIT` | `540` | seconds the matcher or Crestline waits for the lock before it uses the CPU (capped at 600) |
-| `GEOCHAL_GPU_LOCK_WAIT_SMALL` | `20` | the same for StreetCLIP/GeoCLIP, which run in seconds on the CPU (capped at 300) |
+| `GEOCHAL_GPU_LOCK_WAIT_SMALL` | `20` | the same for StreetCLIP, which runs in seconds on the CPU (capped at 300) |
 | `GEOCHAL_GPU_LOCK_DIR` | `.cache/locks` | lock directory. Locks only exclude each other within one directory, so point every checkout or cache root (`GEOCHALLENGE_CACHE`) that shares a GPU at the same directory |
 | `GEOCHAL_GPU_LOCK` | on | `0` turns the lock off; each run then relies on the memory check alone |
 | `GEOCHAL_GPU_MIN_FREE_GB` | `8` | free memory the matcher needs on a GPU, checked under the lock. Set it to `6` on an 8 GB card |
-| `GEOCHAL_AUX_GPU` | unset | `CUDA_VISIBLE_DEVICES` for the GeoCLIP prior and Crestline (a spare GPU on a shared server); their lock follows that GPU |
+| `GEOCHAL_AUX_GPU` | unset | `CUDA_VISIBLE_DEVICES` for Crestline and any parallel prelude child (a spare GPU on a shared server); their lock follows that GPU |
 
 Lock files are named after the `CUDA_VISIBLE_DEVICES` entry (or the device index
 when that variable is unset). Runs that share a GPU must therefore name it the same
@@ -138,7 +136,6 @@ geochal shadow --date 2024-06-21 --time 14:00 --utc-offset 2 --bearing 0 --ratio
 | `match QUERY IMG...` | scored visual match (MegaLoc VPR + RoMa dense, LoFTR/SIFT fallback) |
 | `vpr QUERY IMAGES...` | rank images by MegaLoc place-recognition similarity |
 | `verify QUERY REF [--ref-lat --ref-lon]` | structure-aware same-place verification (`match`, `vpr` and `verify` also take Wikimedia Commons image URLs) |
-| `prior IMAGE [--bbox S,W,N,E]` | GeoCLIP gallery prior: top photo locations (no two within 0.06 deg, so each names its own scan tile), per-country mass and a median point per top country (`country_points`, for a run that knows only the country); `--bbox` ranks only the locations inside the box |
 | `render-skyline IMAGE --at LAT,LON --heading H --fov F` | draw the DEM silhouette over a photo |
 | `peaks [IMAGE] --lat LAT --lon LON --heading H --fov F` | named OSM peaks on the horizon |
 | `refsheet IMAGE [REF...] --out SHEET.jpg [--labels "a\|b"] [--from OUT/sites]` | contact sheet image: the query (tile Q) next to up to 8 numbered, labelled, letterboxed references; `--from` takes the top references of a saved `sites`/`corridor` result (site, frac50, vf) or an image folder; prints the label table |
@@ -169,7 +166,7 @@ default and `--pretty` indents it.
 ## Agent workflow
 
 1. **read the photo**: the prelude (`exif`, `country`, `ocr`, `ris` without
-   `--match`, `lens` with a Google key, `prior`) runs first, in `agent` and in
+   `--match`, `lens` with a Google key) runs first, in `agent` and in
    `session start`; run `sites` yourself when a ris/lens page title names a place.
 2. **narrow**: `geocode-name` (a street with a house number read in the photo:
    `geocode-name "STREET NUMBER, TOWN"`), `reverse`, `wikipedia`, `commons`, `osm`,
@@ -178,7 +175,7 @@ default and `--pretty` indents it.
 3. **verify**: `match`/`vpr` for image similarity, `verify` for a same-place
    test of one reference (a lead); for a Street View frame, `pano` to check
    coverage, `scan` to rank candidate tiles (the country's covered city points,
-   `prior --bbox` cells), then `solve` on the best tile (<= 0.12 deg);
+   geocoded names), then `solve` on the best tile (<= 0.12 deg);
    `terrain-locate` when only a mountain skyline is available.
 4. **report**: CONFIRMED only from a machine-checkable record: >= 2 accepted
    references of one site with no unscored rival (a `corridor` FOUND or a
@@ -225,10 +222,11 @@ for the final answer. An OpenCode free-usage limit that lifts within 15 min is
 waited out (other models of a rotation are tried first); a longer one, or a Claude
 plan limit (`--llm claude` never waits), ends the run with `final.json`
 `invalid: "quota"` and `retry_after_s` (the verdict still follows the record rules). `prelude_final` is
-the answer of the prelude's tools alone. `--parallel-prelude` starts `prior` as a CPU
-child process once `exif` and `country` are done, while `ris` runs (`GEOCHAL_AUX_GPU`
-gives it a spare GPU). The loop also gates `solve`: one tile at most 0.12 degrees on a
-side, and a second box only when a text clue with coordinates (a RIS name, a sites
+the answer of the prelude's tools alone. `--parallel-prelude` would start the tools in
+`PARALLEL_PRELUDE` (`geochallenge/agent/loop.py`) as CPU child processes once `exif`
+and `country` are done, while `ris` runs (`GEOCHAL_AUX_GPU` gives them a spare GPU);
+that list is empty at present, so the flag changes nothing. The loop also gates
+`solve`: one tile at most 0.12 degrees on a side, and a second box only when a text clue with coordinates (a RIS name, a sites
 entry, a named place) or one of the latest scan's two best tiles lies within 20 km of
 it.
 
@@ -300,8 +298,8 @@ geochal session final out/s1 --claim '{"verdict": "LEAD", "location": {"name": "
   a `solve` FOUND, a `corridor` FOUND, a `sites` row marked `*` or a `terrain-locate`
   CONFIRMED-TERRAIN (two such records more than 5 km apart confirm nothing); anything
   else becomes a LEAD. A LEAD keeps only coordinates copied from a tool result in this
-  run (a geocode hit, a `country` city, a `prior` cell, a sites, corridor or solve row,
-  a scan `top_pano`); a claim within 50 km of such a point takes that point's
+  run (a geocode hit, a `country` city, a sites, corridor or solve row, a scan
+  `top_pano`); a claim within 50 km of such a point takes that point's
   coordinates, typed or echoed ones (`reverse`, `osm`, `verify` given `--lat`) are
   dropped, and a claim near no tool point falls back to the best record or region cell.
 
@@ -411,10 +409,10 @@ Where it is weak:
   them; `exif` reads the original file. A photo whose pixels are stored upside down or
   sideways (an inverted camera mount) is caught by `country`, which scores its four
   right-angle turns with StreetCLIP; the turn is recorded by content hash, so `ocr`,
-  `ris`, `prior`, `sites` and the matcher all read the upright view.
+  `ris`, `sites` and the matcher all read the upright view.
 - A location is CONFIRMED only from a machine-checkable record; the agent cannot
   promote a guess, and coordinates always come from a tool record. Rankings
-  (`scan`, `prior`, `country`) give points a LEAD may copy, and pictures
+  (`scan`, `country`) give points a LEAD may copy, and pictures
   (`streetview`, `refsheet`, `footprints`, `render-skyline`) only propose places;
   neither ever confirms one.
 - `scan` and `solve` keep to a deadline under the 1200 s tool limit: `scan` lists the
@@ -426,7 +424,7 @@ Where it is weak:
 - The railway line walk for roads: highway `destination`/`ref` tags between the towns a
   road sign names.
 - More reference sources for `corridor`: Panoramax, KartaView, Mapillary (token from env).
-- A second location prior (PLONK_YFCC, MIT), scored against GeoCLIP before it is used.
+- A second location model (PLONK_YFCC, MIT), scored against StreetCLIP before it is used.
 - A persistent matcher process shared by all tools of one agent run.
 
 ## Responsible use
