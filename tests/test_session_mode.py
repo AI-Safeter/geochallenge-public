@@ -106,6 +106,47 @@ class TestSessionMode(unittest.TestCase):
                                            os.path.join(self.out, "solve1")],
                                 executor=FakeTools({"solve": none}))["result"]
 
+    def test_a_scan_prints_ready_solve_lines_for_its_best_tiles(self):
+        # a benchmark session retyped the best tile's box 0.036 deg off and solved a box that
+        # left the place outside; copied lines keep the scan's exact boxes
+        tiles = {"tiles": [{"cell": [20.03, 30.10], "bbox": "19.97,30.04,20.09,30.16", "top": 0.147},
+                           {"cell": [20.03, 29.98], "bbox": "19.97,29.92,20.09,30.04", "top": 0.140},
+                           {"cell": [20.15, 29.98], "bbox": "20.09,29.92,20.21,30.04", "top": 0.124},
+                           {"cell": [20.27, 29.98], "bbox": "20.21,29.92,20.33,30.04", "top": 0.101},
+                           {"cell": [20.39, 29.86], "bbox": "20.33,29.8,20.45,29.92", "top": None}]}
+        session.start(self.image, self.out, prelude=(), executor=FakeTools())
+        session.run_tool(self.out, ["solve", self.image, "--bbox", "19.97,29.92,20.09,30.04"],
+                         executor=FakeTools({"solve": {"verdict": "NONE"}}))
+        result = session.run_tool(self.out, ["scan", self.image, "--area", "19.85,29.80,20.45,30.40"],
+                                  executor=FakeTools({"scan": tiles}))["result"]
+        lines = result["solve_lines"]
+        self.assertEqual([line.split("--bbox ")[1].split()[0] for line in lines],
+                         ["19.97,30.04,20.09,30.16", "20.09,29.92,20.21,30.04",
+                          "20.21,29.92,20.33,30.04"])  # the solved second tile is skipped
+        self.assertTrue(all(line.startswith(f"solve {self.image} --bbox ") for line in lines))
+        self.assertTrue(all("--out " + self.out in line for line in lines))
+
+    def test_a_big_scan_prints_its_solve_lines_before_the_cut(self):
+        tiles = {"tiles": [{"cell": [20.0 + k * 0.12, 30.0], "top": 0.2 - k / 1000,
+                            "bbox": f"{19.94 + k * 0.12:g},29.94,{20.06 + k * 0.12:g},30.06",
+                            "panos": 9000, "scanned": 125, "spacing_m": 640.0,
+                            "top_pano": {"panoid": "x" * 22, "lat": 20.0, "lon": 30.0}}
+                           for k in range(60)]}
+        session.start(self.image, self.out, prelude=(), executor=FakeTools())
+        entry = session.run_tool(self.out, ["scan", self.image, "--area", "19.9,29.9,27.1,30.1"],
+                                 executor=FakeTools({"scan": tiles}))
+        text = json.dumps(session._shown(entry["result"]), ensure_ascii=False)
+        self.assertGreater(len(text), session.PRINT_CHARS)
+        self.assertLess(text.index('"solve_lines"'), session.PRINT_CHARS)
+
+    def test_a_scan_without_scored_tiles_prints_no_solve_lines(self):
+        session.start(self.image, self.out, prelude=(), executor=FakeTools())
+        result = session.run_tool(self.out, ["scan", self.image, "--cell", "10.18,40.10"],
+                                  executor=FakeTools({"scan": {"tiles": [
+                                      {"cell": [10.18, 40.10], "bbox": "10.12,40.04,10.24,40.16",
+                                       "note": "no Street View coverage in this tile"}]}}))["result"]
+        self.assertNotIn("solve_lines", result)
+
     def test_a_none_names_the_next_tile_of_the_scan_that_proposed_it(self):
         # a pilot session (2026-12-13) read "solve the scan's next tile" as its first cell
         # scan's second tile, far away; the place was the ring's third tile

@@ -125,6 +125,9 @@ def run_tool(out, tokens, registry=None, executor=None, tool_timeout=1200, phase
     follow = next_tile(entries, checked, result, image, out) if checked else None
     if follow:
         result = {**result, "next": follow}  # a copy: the tool's own object stays as it was
+    lines = scan_solve_lines(entries, checked, result, image, out) if checked else []
+    if lines:
+        result = {**result, "solve_lines": lines}
     folder, _state_path, log_path = _paths(out)
     entry = {"step": len(entries), "phase": phase, "command": command,
              "seconds": round(time.time() - began, 1), "result": result}
@@ -151,6 +154,29 @@ def _words(entry):
         return shlex.split(entry.get("command") or "")
     except ValueError:
         return []
+
+
+SCAN_SOLVE_LINES = 3  # ready solve lines a scan result carries
+
+
+def scan_solve_lines(entries, words, result, image, out):
+    """Ready solve lines for a scan's best tiles not yet solved (the scan's own boxes, so
+    nothing is retyped), best first, at most SCAN_SOLVE_LINES; [] for other commands."""
+    if words[:1] != ["scan"] or not isinstance(result, dict):
+        return []
+    solved = {_box(_option(_words(entry), "--bbox")) for entry in entries
+              if _words(entry)[:1] == ["solve"]
+              and isinstance(entry.get("result"), dict) and entry["result"].get("verdict")}
+    lines = []
+    for tile in result.get("tiles") or []:
+        box = _box(tile.get("bbox")) if isinstance(tile, dict) else None
+        if box is None or tile.get("top") is None or box in solved:
+            continue
+        lines.append(shlex.join(["solve", image, "--bbox", tile["bbox"], "--out",
+                                 os.path.join(out, f"solve_{box[0]}_{box[1]}")]))
+        if len(lines) == SCAN_SOLVE_LINES:
+            break
+    return lines
 
 
 def next_tile(entries, words, result, image, out):

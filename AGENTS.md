@@ -76,7 +76,8 @@ python -m geochallenge vpr IMAGE IMG1 IMG2 ...
 python -m geochallenge verify QUERY REF --ref-lat LAT --ref-lon LON   # a lead
 ```
 
-`solve`: one tile around a tool point (a scan's best tile, a country city, a prior
+`solve`: one tile around a tool point (a scan's best tile: copy a line of its
+`solve_lines`, never retype a box; a country city, a prior
 cell, a named site). Never repeat a command: change the bbox, the site, the `--out`
 or the tool.
 
