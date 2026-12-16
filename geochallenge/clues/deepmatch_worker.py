@@ -19,6 +19,7 @@ RoMa (and RoMa v2 through vismatch) returns sampled dense correspondences
 package's own MAGSAC scorer. ``segment`` returns a downsampled SegFormer
 (ADE20k) class grid as a flat row-major list.
 """
+import atexit
 import json
 import os
 import sys
@@ -31,6 +32,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(
 sys.path.insert(0, REPO_ROOT)
 from geochallenge.util import CACHE_ROOT, thread_count  # noqa: E402
 from geochallenge.gpu import close_notice, pick_device  # noqa: E402  (takes the notice fd)
+from geochallenge.clues.embedcache import (VectorWriter, cache_file,  # noqa: E402
+                                           split_cached)
 
 PROTOCOL = None
 # Op being answered (for the memory log) and its logger, set by main().
@@ -58,6 +61,7 @@ VPR_SIZE = 322
 VPR_MEAN = (0.485, 0.456, 0.406)
 VPR_STD = (0.229, 0.224, 0.225)
 VPR_BATCH = 128
+EXIT_FLUSH_S = 20.0  # queued embedding writes at exit: under the parent's 30 s close wait
 ROMA_SAMPLES = 4000
 ROMA_CONFIDENCE = 0.5
 SEGMENTER = "nvidia/segformer-b0-finetuned-ade-512-512"
@@ -259,6 +263,7 @@ def main():
     batch_size = GPU_BATCH if device != "cpu" else CPU_BATCH
     state = {}
     vpr_memory = {}
+    writer = None  # embedding cache writes, started by the first vpr op
 
     def report_peak(tag):
         # Item 4: one stderr line per op; reads `device` live, so the CPU
@@ -409,58 +414,34 @@ def main():
                                         "matches": int(keep.sum())})
             respond({"results": results, "seconds": round(time.time() - started, 2)})
         elif op == "vpr":
-            import hashlib
             from concurrent.futures import ThreadPoolExecutor
             model = None  # loaded only when some image still needs an embedding
             paths = [request.get("query")] + list(request.get("images") or [])
             cache_root = os.path.join(os.environ.get("XDG_CACHE_HOME")
                                       or CACHE_ROOT, "embeddings")
             os.makedirs(cache_root, exist_ok=True)
+            if writer is None:
+                writer = VectorWriter()
+                # every normal exit (close, stdin closed, an escaped error) writes the queue,
+                # within the parent's close timeout (deepmatch.Worker.close, 30 s)
+                atexit.register(writer.flush, EXIT_FLUSH_S)
+            targets = {}  # path -> its cache file, computed once (a stat costs ms on D:)
 
-            def save_vector(target, array):
-                """Write to a temporary name, then rename: a reader in another run never
-                sees half a file, and a killed writer leaves only a stray temp file."""
-                temp = f"{target}.{os.getpid()}.tmp"
+            def load_cached(path):
+                cached = targets[path] = cache_file(cache_root, path)
+                if not os.path.exists(cached):
+                    return None
                 try:
-                    with open(temp, "wb") as handle:
-                        np.save(handle, array)
-                    os.replace(temp, target)
-                except OSError:
-                    try:
-                        os.remove(temp)
-                    except OSError:
-                        pass
+                    return torch.from_numpy(np.load(cached)).to(device)
+                except (ValueError, OSError, EOFError):
+                    # a truncated file (a killed writer) is a miss, never a dead
+                    # worker: a benchmark run (2026-12-11) lost a solve to one
+                    return None
 
-            def cache_file(path):
-                try:
-                    stamp = os.path.getmtime(path)
-                except OSError:
-                    stamp = 0
-                digest = hashlib.sha1(
-                    f"{os.path.abspath(path)}:{stamp}".encode()).hexdigest()[:16]
-                return os.path.join(cache_root, digest + ".npy")
-
-            with ThreadPoolExecutor(thread_count()) as pool:  # threaded decode
-                images = list(pool.map(lambda path: load_rgb(path, cv2), paths))
-            vectors, todo = {}, []
-            for i, image in enumerate(images):
-                if image is None:
-                    continue
-                vector = vpr_memory.get(paths[i])
-                if vector is None:
-                    cached = cache_file(paths[i])
-                    if os.path.exists(cached):
-                        try:
-                            vector = torch.from_numpy(np.load(cached)).to(device)
-                            vpr_memory[paths[i]] = vector
-                        except (ValueError, OSError, EOFError):
-                            # a truncated file (a killed writer) is a miss, never a dead
-                            # worker: a benchmark run (2026-12-11) lost a solve to one
-                            vector = None
-                if vector is not None:
-                    vectors[i] = vector
-                else:
-                    todo.append((i, image))
+            vectors, missing = split_cached(paths, vpr_memory, load_cached)
+            with ThreadPoolExecutor(thread_count()) as pool:  # threaded decode, misses only
+                images = list(pool.map(lambda i: load_rgb(paths[i], cv2), missing))
+            todo = [(i, image) for i, image in zip(missing, images) if image is not None]
             batch_size, start = VPR_BATCH, 0
             while start < len(todo):
                 if model is None:
@@ -480,10 +461,11 @@ def main():
                         torch.cuda.empty_cache()
                     continue
                 out = out / out.norm(dim=-1, keepdim=True)
-                for (i, _image), vector in zip(chunk, out):
+                host = out.detach().cpu().numpy()  # one copy a batch, not one a vector
+                for row, ((i, _image), vector) in enumerate(zip(chunk, out)):
                     vectors[i] = vector
                     vpr_memory[paths[i]] = vector
-                    save_vector(cache_file(paths[i]), vector.detach().cpu().numpy())
+                    writer.put(targets[paths[i]], host[row])
                 start += len(chunk)
             query_vector = vectors.get(0)
             similarities = []
