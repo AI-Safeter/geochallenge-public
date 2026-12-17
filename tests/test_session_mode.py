@@ -332,6 +332,109 @@ class TestSessionMode(unittest.TestCase):
         self.assertEqual(obj["claimed_verdict"], "NONE")
 
 
+class TestSolveOverlap(unittest.TestCase):
+    """A solve box mostly inside one already solved searches the same views again. A user
+    session (2026-12-17) scanned two cells 0.8 km apart; the NONE's next line named the
+    second tile, 90 % inside the first, and the session paid ten minutes for it.
+    Made-up coordinates."""
+    BOX = "30.0,50.0,30.12,50.12"
+    NUDGED = "30.007,50.008,30.127,50.128"  # ~88 % inside BOX
+    HALF_OFF = "30.0,50.07,30.12,50.19"      # 42 % inside BOX
+    FAR = "30.12,50.0,30.24,50.12"          # BOX's northern neighbour
+    NONE = {"verdict": "NONE", "reading": "NONE: no view reached a match score of 0.003"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=TMP)
+        self.addCleanup(self.tmp.cleanup)
+        self.out = os.path.join(self.tmp.name, "run")
+        self.image = os.path.join(self.tmp.name, "query.jpg")
+        with open(self.image, "wb") as handle:
+            handle.write(b"\xff\xd8\xff\xe0fake")
+        session.start(self.image, self.out, prelude=(), executor=FakeTools())
+
+    def solve(self, box, answer=None):
+        tools = FakeTools({"solve": answer or self.NONE})
+        entry = session.run_tool(self.out, ["solve", self.image, "--bbox", box, "--out",
+                                            os.path.join(self.out, "solve_" + box[:12])],
+                                 executor=tools)
+        return entry["result"], tools.ran
+
+    def scan(self, *boxes):
+        tiles = [{"cell": [0, 0], "bbox": box, "top": 0.2 - k / 100}
+                 for k, box in enumerate(boxes)]
+        return session.run_tool(self.out, ["scan", self.image, "--cell", "30.06,50.06"],
+                                executor=FakeTools({"scan": {"tiles": tiles}}))["result"]
+
+    def test_a_solve_mostly_inside_a_solved_box_is_refused_unrun(self):
+        self.solve(self.BOX)
+        result, ran = self.solve(self.NUDGED)
+        self.assertEqual(ran, [])
+        self.assertIn("inside", result["error"])
+        self.assertIn(self.BOX, result["error"])  # names the solve that covered it
+
+    def test_a_solve_at_most_half_inside_runs(self):
+        self.solve(self.BOX)
+        _result, ran = self.solve(self.HALF_OFF)
+        self.assertEqual(len(ran), 1)
+
+    def test_a_partial_solve_does_not_block_its_retry(self):
+        # a matcher crash leaves views unscored: that box was not searched
+        self.solve(self.BOX, {"verdict": "NONE", "partial": True, "error": "matcher died"})
+        _result, ran = self.solve(self.NUDGED)
+        self.assertEqual(len(ran), 1)
+
+    def test_a_refusal_offers_the_next_unsearched_tile(self):
+        self.scan(self.BOX, self.NUDGED, self.FAR)
+        self.solve(self.BOX)
+        result, ran = self.solve(self.NUDGED)
+        self.assertEqual(ran, [])
+        self.assertIn(f"--bbox {self.FAR} ", result["next"])
+
+    def test_the_next_tile_skips_a_tile_mostly_inside_the_solved_box(self):
+        self.scan(self.BOX, self.NUDGED, self.FAR)
+        result, _ran = self.solve(self.BOX)
+        self.assertIn(f"--bbox {self.FAR} ", result["next"])
+
+    def test_the_refusal_says_how_far_to_shift(self):
+        self.solve(self.BOX)
+        result, _ran = self.solve(self.NUDGED)
+        self.assertIn("less than half inside", result["error"])
+
+    def test_a_skyline_solve_and_a_tile_solve_never_block_each_other(self):
+        # --landmark/--crest fit a skyline: another search than the tile's Street View
+        self.solve(self.BOX)
+        crest = FakeTools({"solve": self.NONE})
+        session.run_tool(self.out, ["solve", self.image, "--bbox", self.NUDGED, "--crest",
+                                    "--out", os.path.join(self.out, "crest")], executor=crest)
+        self.assertEqual(len(crest.ran), 1)
+        _result, ran = self.solve("30.003,50.003,30.123,50.123")  # inside the crest box only
+        self.assertEqual(ran, [])  # refused by BOX, the tile solve
+        session.run_tool(self.out, ["solve", self.image, "--bbox", self.FAR, "--landmark",
+                                    "Example Peak", "--out", os.path.join(self.out, "lm")],
+                         executor=FakeTools({"solve": self.NONE}))
+        _result, ran = self.solve("30.125,50.0,30.245,50.12")  # inside the landmark box
+        self.assertEqual(len(ran), 1)
+
+    def test_an_unreadable_bbox_is_never_refused(self):
+        self.solve(self.BOX)
+        _result, ran = self.solve("30.0,50.0,30.12")
+        self.assertEqual(len(ran), 1)
+
+    def test_box_share_edges(self):
+        from geochallenge.util import box_share
+        tile = (30.0, 50.0, 30.12, 50.12)
+        self.assertEqual(box_share(tile, tile), 1.0)
+        self.assertEqual(box_share((30.0, 50.12, 30.12, 50.24), tile), 0.0)  # touching
+        self.assertEqual(box_share((30.03, 50.03, 30.09, 50.09), tile), 1.0)  # inside it
+        self.assertAlmostEqual(box_share(tile, (30.03, 50.03, 30.09, 50.09)), 0.25)
+        self.assertEqual(box_share((30.0, 50.0, 30.0, 50.12), tile), 0.0)    # no area
+
+    def test_solve_lines_skip_a_tile_mostly_inside_a_better_one(self):
+        lines = self.scan(self.BOX, self.NUDGED, self.FAR)["solve_lines"]
+        self.assertEqual([line.split("--bbox ")[1].split()[0] for line in lines],
+                         [self.BOX, self.FAR])
+
+
 class TestRetiredPrior(unittest.TestCase):
     """GeoCLIP's `prior` tool was retired; logs of earlier runs still hold its steps.
     Made-up coordinates: the prior's points lie hundreds of km from the country point."""

@@ -26,6 +26,7 @@ from .loop import (PRELUDE_TOOLS, SITES_HINT, Executor, RunFiles, ToolTimeout,
                    validate_final)
 from .region import consensus, rows_from
 from .registry import by_name, check_command
+from ..util import TILE_OVERLAP_MAX, box_share
 
 PRINT_CHARS = 6000
 SHORT_FIELD_CHARS = 1500  # a field this long prints after the short ones
@@ -95,6 +96,7 @@ def run_tool(out, tokens, registry=None, executor=None, tool_timeout=1200, phase
         command = shlex.join(checked)  # launcher prefix dropped, as in the loop
     began = time.time()
     asked_help = any(token in ("--help", "-h") for token in tokens[1:])
+    refusal = None if error or asked_help else solved_over(_entries(out), checked)
     if asked_help and _tool_help(tokens[0]):
         result = {"help": _tool_help(tokens[0])}
     elif error and tokens[:1] == ["look"]:
@@ -105,6 +107,14 @@ def run_tool(out, tokens, registry=None, executor=None, tool_timeout=1200, phase
     elif error:
         result = {"error": error + " (a command outside `session run` may still be run "
                                    "directly to look at something, but it is never evidence)"}
+    elif refusal:
+        cover = refusal.pop("_cover")
+        logged = _entries(out)
+        result = refusal
+        follow = (_next_line(logged, _box(_option(checked, "--bbox")), image, out)
+                  or _next_line(logged, cover, image, out))
+        if follow:
+            result["next"] = follow
     else:
         marker = _running_path(out)
         with open(marker, "w", encoding="utf-8") as handle:  # what `session wait` waits on
@@ -159,19 +169,64 @@ def _words(entry):
 SCAN_SOLVE_LINES = 3  # ready solve lines a scan result carries
 
 
+def _tile_solve(words):
+    """A solve of a box's Street View; --landmark/--crest fit a skyline, another search."""
+    return words[:1] == ["solve"] and not any(
+        word == "--crest" or word == "--landmark" or word.startswith("--landmark=")
+        for word in words)
+
+
+def _searched(entries):
+    """(box, bbox text, step, verdict) of every logged solve that finished; a partial one
+    (a matcher error) left views unscored, so its box may be solved again."""
+    found = []
+    for entry in entries:
+        words, result = _words(entry), entry.get("result")
+        if not _tile_solve(words) or not isinstance(result, dict) or not result.get("verdict") \
+                or result.get("partial"):
+            continue
+        text = _option(words, "--bbox")
+        if _box(text):
+            found.append((_box(text), text, entry.get("step"), result["verdict"]))
+    return found
+
+
+def _inside(box, boxes):
+    """True when ``box`` lies mostly (TILE_OVERLAP_MAX or more) inside one of ``boxes``."""
+    return any(box_share(box, other) >= TILE_OVERLAP_MAX for other in boxes)
+
+
+def solved_over(entries, words):
+    """A refusal for a solve whose box lies mostly inside a box already solved, else None.
+    A user session (2026-12-17) solved a box 88 % inside its first NONE: ten minutes for the
+    same views. ``_cover`` (popped by the caller) is the covering box."""
+    if not _tile_solve(words) or _box(_option(words, "--bbox")) is None:
+        return None
+    box = _box(_option(words, "--bbox"))
+    share, cover = max(((box_share(box, other[0]), other) for other in _searched(entries)),
+                       default=(0.0, None), key=lambda pair: pair[0])
+    if share < TILE_OVERLAP_MAX:
+        return None
+    _cover_box, text, step, verdict = cover
+    return {"error": f"not run: {share:.0%} of this box lies inside {text}, solved at step "
+                     f"{step} ({verdict}), so it would score mostly the same views. Solve a "
+                     "box less than half inside it (shift it 0.07 deg or more), take the "
+                     "next line, or try another tool.",
+            "_cover": cover[0]}
+
+
 def scan_solve_lines(entries, words, result, image, out):
     """Ready solve lines for a scan's best tiles not yet solved (the scan's own boxes, so
     nothing is retyped), best first, at most SCAN_SOLVE_LINES; [] for other commands."""
     if words[:1] != ["scan"] or not isinstance(result, dict):
         return []
-    solved = {_box(_option(_words(entry), "--bbox")) for entry in entries
-              if _words(entry)[:1] == ["solve"]
-              and isinstance(entry.get("result"), dict) and entry["result"].get("verdict")}
+    taken = [found[0] for found in _searched(entries)]  # solved, then listed here
     lines = []
     for tile in result.get("tiles") or []:
         box = _box(tile.get("bbox")) if isinstance(tile, dict) else None
-        if box is None or tile.get("top") is None or box in solved:
+        if box is None or tile.get("top") is None or _inside(box, taken):
             continue
+        taken.append(box)  # a worse tile mostly inside this one is skipped
         lines.append(shlex.join(["solve", image, "--bbox", tile["bbox"], "--out",
                                  os.path.join(out, f"solve_{box[0]}_{box[1]}")]))
         if len(lines) == SCAN_SOLVE_LINES:
@@ -185,12 +240,15 @@ def next_tile(entries, words, result, image, out):
     as its first cell scan's second tile, 570 km off; the place was its ring's third tile."""
     if words[:1] != ["solve"] or not isinstance(result, dict) or result.get("verdict") != "NONE":
         return None
-    box = _box(_option(words, "--bbox"))
+    return _next_line(entries, _box(_option(words, "--bbox")), image, out)
+
+
+def _next_line(entries, box, image, out):
+    """The ready solve line for the best tile, not mostly inside ``box`` or a solved box, of
+    the latest scan that proposed ``box``; else None."""
     if box is None:
         return None
-    solved = {box} | {_box(_option(_words(entry), "--bbox")) for entry in entries
-                      if _words(entry)[:1] == ["solve"]
-                      and isinstance(entry.get("result"), dict) and entry["result"].get("verdict")}
+    solved = [box] + [found[0] for found in _searched(entries)]
     for entry in reversed(entries):
         if _words(entry)[:1] != ["scan"] or not isinstance(entry.get("result"), dict):
             continue
@@ -200,7 +258,7 @@ def next_tile(entries, words, result, image, out):
             continue
         for tile in tiles:
             south, west = _box(tile["bbox"])[:2]
-            if _box(tile["bbox"]) not in solved:
+            if not _inside(_box(tile["bbox"]), solved):
                 return shlex.join(["solve", image, "--bbox", tile["bbox"], "--out",
                                    os.path.join(out, f"solve_{south}_{west}")])
         return None

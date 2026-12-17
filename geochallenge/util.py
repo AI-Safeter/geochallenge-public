@@ -263,6 +263,22 @@ def haversine_km(lat1, lon1, lat2, lon2):
     return 2 * radius * math.asin(math.sqrt(a))
 
 
+# a tile at least this share inside an already searched one holds mostly the same views
+TILE_OVERLAP_MAX = 0.5
+
+
+def box_share(box, other):
+    """The share of ``box``'s area (S, W, N, E degrees) that lies inside ``other``, 0..1.
+
+    Plain degree areas: both boxes are small tiles at one latitude, so the cosine cancels."""
+    south, west = max(box[0], other[0]), max(box[1], other[1])
+    north, east = min(box[2], other[2]), min(box[3], other[3])
+    area = (box[2] - box[0]) * (box[3] - box[1])
+    if north <= south or east <= west or area <= 0:
+        return 0.0
+    return (north - south) * (east - west) / area
+
+
 def distance_m(lat1, lon1, lat2, lon2):
     """Great-circle distance in metres."""
     return haversine_km(lat1, lon1, lat2, lon2) * 1000.0

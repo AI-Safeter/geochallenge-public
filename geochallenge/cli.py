@@ -5,7 +5,7 @@ import re
 import sys
 
 from . import __version__
-from .util import emit
+from .util import TILE_OVERLAP_MAX, box_share, emit
 
 
 def cmd_exif(args):
@@ -360,8 +360,23 @@ def cmd_scan(args):
     if not cells:
         return {"error": "scan needs --cell LAT,LON or --area S,W,N,E"}, None
     half = SCAN_HALF_DEG
-    boxes = [(round(lat - half, 4), round(lon - half, 4), round(lat + half, 4),
-              round(lon + half, 4)) for lat, lon in cells]
+    boxes, kept, inside = [], [], []
+    for lat, lon in cells:
+        box = (round(lat - half, 4), round(lon - half, 4), round(lat + half, 4),
+               round(lon + half, 4))
+        # a tile mostly inside a kept one holds mostly the same views: a user session
+        # (2026-12-17) passed two cells 0.8 km apart and paid for both tiles
+        cover = max(((box_share(box, other), cell) for other, cell in zip(boxes, kept)),
+                    default=(0.0, None))
+        if cover[0] >= TILE_OVERLAP_MAX:
+            inside.append({"cell": [lat, lon], "bbox": ",".join(f"{value:g}" for value in box),
+                           "note": (f"not scanned: {cover[0]:.0%} of this tile lies inside "
+                                    f"the tile of cell {cover[1][0]:g},{cover[1][1]:g}, "
+                                    "in this scan")})
+        else:
+            boxes.append(box)
+            kept.append((lat, lon))
+    cells = kept
     started = time.time()
     session = MatchSession(args.image)
     cache = ViewCache()
@@ -425,6 +440,7 @@ def cmd_scan(args):
     finally:
         ahead.shutdown(wait=False, cancel_futures=True)  # a prefetch past the deadline
         session.close()
+    tiles += inside
     scored = sorted((row for row in tiles if row.get("top") is not None),
                     key=lambda row: -row["top"])
     tiles = scored + [row for row in tiles if row.get("top") is None]

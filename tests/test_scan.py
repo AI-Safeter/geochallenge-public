@@ -76,6 +76,21 @@ class TestScan(unittest.TestCase):
         self.assertEqual(sorted(tile["cell"] for tile in result["tiles"]),
                          [[49.188, -2.1049], [52.14, 13.52]])
 
+    def test_a_cell_whose_tile_is_mostly_inside_an_earlier_one_is_not_scanned(self):
+        # a user session (2026-12-17) passed two cells 0.8 km apart and paid for both tiles
+        listed = []
+
+        def coverage(box, **kwargs):
+            listed.append(box)
+            return [{"panoid": "p", "lat": round((box[0] + box[2]) / 2, 4),
+                     "lon": (box[1] + box[3]) / 2}]
+        result = self.run_scan(["--cell", "52.14,13.52", "--cell", "52.1434,13.5114"],
+                               {52.14: [0.18]}, coverage=coverage)
+        self.assertEqual(len(listed), 1)
+        skipped = next(tile for tile in result["tiles"] if tile["cell"] == [52.1434, 13.5114])
+        self.assertIn("inside", skipped["note"])
+        self.assertIsNone(skipped.get("top"))
+
     def test_a_cell_scan_points_to_its_ring_before_any_solve(self):
         # a session (2026-12-13) solved the best cell, as the note said, and skipped around_best;
         # the place was 1.5 tiles away, in the ring
