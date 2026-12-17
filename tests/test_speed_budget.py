@@ -471,10 +471,11 @@ class TestPrompt(Case):
     def test_time_line(self):
         line = time_line(412.4, 1500)
         self.assertIn("TIME: 412 s used, 1088 s left of 1500 s", line)
-        for cost in ("solve ~600 s", "corridor ~600-1200 s", "sites ~300-1000 s"):
+        for cost in ("solve ~600 s", "corridor ~600-1200 s", "sites ~300-1000 s",
+                     "photospheres ~120-300 s"):
             self.assertIn(cost, line)
         self.assertIn("refused when less than its usual cost + 60 s is left (solve 660 s, "
-                      "corridor 660 s, sites 960 s)", line)
+                      "corridor 660 s, sites 960 s, photospheres 300 s)", line)
         self.assertIn("no wall-clock budget", time_line(30))
         brain = ScriptedLLM([done("NONE")])
         run_agent(self.image, self.out, max_steps=2, llm=brain, prelude=(),

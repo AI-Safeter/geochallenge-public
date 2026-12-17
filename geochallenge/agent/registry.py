@@ -201,6 +201,13 @@ REGISTRY = (
          "headings by default; open them and compare with the photo by eye. Seconds; "
          "a look, never evidence.",
          "streetview --lat LAT --lon LON --out {out}/sv1", "low"),
+    Tool("photospheres", "photospheres",
+         "Google Maps user photospheres (360-degree photos people uploaded, often where no "
+         "Street View car goes: ramparts, viewpoints, squares, trails) within --radius-m "
+         "(at most 1000) of a landmark or town lead: the nearest 30 are ranked against "
+         "the photo and the best 3 verified (~2-4 min). A pass is a LEAD at that sphere "
+         "(one photo, rivals unscored).",
+         "photospheres {image} --lat LAT --lon LON --radius-m 500 --out {out}/ps", "high"),
     Tool("scan", "scan",
          "Rank candidate tiles before a solve: each --cell LAT,LON (copy them from "
          "StreetCLIP cities, geocode-name hits; at most 8) becomes a 0.12-degree "

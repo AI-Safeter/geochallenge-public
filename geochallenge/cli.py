@@ -1230,18 +1230,47 @@ def cmd_render_skyline(args):
 
 
 def cmd_photospheres(args):
-    from .providers.photospheres import cut_views, download_equirect, find
-    panos = find(args.lat, args.lon, radius_m=args.radius_m)
+    """User photospheres near a point; with IMAGE, the nearest ones checked against it."""
+    from .providers import photospheres
+    from .util import cache_dir
+    image = getattr(args, "image", None)
+    if image and not os.path.isfile(image):
+        return {"error": f"cannot read {image}"}, None
+    radius = min(args.radius_m, photospheres.RADIUS_MAX_M)
+    panos, failed = photospheres.find(args.lat, args.lon, radius_m=radius)
+    missing = (f"{failed} sphere lookups got no answer: spheres there may be missing"
+               if failed else "")
+    errors = [missing] if missing else []
     rows = []
-    for pano in panos:
+    for pano in panos[:photospheres.SPHERES_MAX]:
         entry = {key: pano.get(key) for key in ("id", "lat", "lon", "date", "heading", "size")}
-        if args.out:
-            path = download_equirect(pano)
+        if args.out or image:
+            path = None
+            try:
+                path = photospheres.download_equirect(pano)
+                entry["views"] = photospheres.cut_views(
+                    path, pano, os.path.join(args.out or cache_dir("photospheres"), pano["id"]))
+            except Exception as exc:  # one broken sphere: the others still count
+                errors.append(f"sphere {pano['id']}: {type(exc).__name__}: {exc}"[:200])
+                if path and os.path.exists(path):
+                    os.remove(path)  # an unreadable download is fetched again next time
+                continue
             entry["equirect"] = path
-            entry["views"] = cut_views(path, pano, os.path.join(args.out, pano["id"]))
         rows.append(entry)
-    return {"center": [args.lat, args.lon], "radius_m": args.radius_m,
-            "count": len(rows), "panos": rows}, None
+    result = {"center": [args.lat, args.lon], "radius_m": radius, "count": len(panos)}
+    if not image:
+        return {**result, "panos": rows, "errors": errors}, None
+    checked = photospheres.check(image, rows)
+    passed = len(checked["leads"])
+    lines = [f"photospheres: {len(panos)} within {radius:g} m, {len(rows)} checked, {passed} "
+             "passed verify_pair (a pass is a LEAD at that sphere: one photo, rivals unscored)"
+             + (f"; {missing}" if missing else "")]
+    for row in checked["rows"][:5]:
+        same = {True: "yes", False: "no"}.get(row.get("same_place"), "-")
+        lines.append(f"sphere {row['id']} {row['lat']:.6f},{row['lon']:.6f} {row.get('date')} "
+                     f"frac50 {row['frac50']} same {same} view {row['view']}")
+    return {**result, "checked": len(rows), "table": "\n".join(lines),
+            "errors": errors + checked["errors"], "leads": checked["leads"]}, None
 
 
 def cmd_refphotos(args):
@@ -1626,10 +1655,14 @@ def build_parser():
     p.set_defaults(func=cmd_footprints)
 
     p = sub.add_parser("photospheres", parents=[common],
-                       help="Google user photospheres near a point (equirect + perspective views)")
+                       help="Google user photospheres near a point (equirect + perspective "
+                            "views); with IMAGE, checked against the photo")
+    p.add_argument("image", nargs="?",
+                   help="the query photo: verify the nearest spheres' best views against it")
     p.add_argument("--lat", type=float, required=True)
     p.add_argument("--lon", type=float, required=True)
-    p.add_argument("--radius-m", type=float, default=2000.0)
+    p.add_argument("--radius-m", type=float, default=500.0,
+                   help="search radius, at most 1000")
     p.add_argument("--out", help="directory for equirect images and views")
     p.set_defaults(func=cmd_photospheres)
 

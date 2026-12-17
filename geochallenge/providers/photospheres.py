@@ -15,7 +15,14 @@ RPC = ("https://maps.googleapis.com/$rpc/google.internal.maps.mapsjs.v1."
        "MapsJsInternalService/SingleImageSearch")
 UA = "Mozilla/5.0"
 PANOS = "https://lh3.ggpht.com/jsapi2/a/b/c/w{width}-h{height}/{panoid}"
-MAX_WIDTH = 8192
+MAX_WIDTH = 4096  # a 512 px view of 70 degrees needs ~2.6k px of the 360
+# checked against a photo: the search stays near the lead (1000 m at 150 m spacing is ~140
+# lookups), the nearest 30 spheres are downloaded (~2 s each) and the best views of the 3
+# best-scoring spheres are verified
+RADIUS_MAX_M = 1000.0
+SPHERES_MAX = 30
+VERIFY_MAX = 3
+FAILS_MAX = 5  # lookups failing in a row: a blocked or unreachable endpoint, left alone
 
 
 def _body(lat, lon, radius):
@@ -61,37 +68,109 @@ def parse_pano(data):
         return None
 
 
-def find(lat, lon, radius_m=2000, spacing_m=150.0):
-    """Nearest user pano around every grid point (cached, politietly paced)."""
+def find(lat, lon, radius_m=500, spacing_m=150.0):
+    """``(spheres, failed)``: the nearest user pano around every grid point, nearest
+    first, and how many lookups got no answer. Politely paced; FAILS_MAX failures in a
+    row stop the search (the lookups never sent count as failed). A search with failures is no answer to reuse: it is kept under another
+    name, read only by cached_pano."""
     folder = cache_dir("photospheres")
     cache_path = os.path.join(folder, f"grid_{lat:.4f}_{lon:.4f}_{radius_m:g}_{spacing_m:g}.json")
     if os.path.exists(cache_path):
         with open(cache_path) as handle:
-            return json.load(handle)
-    panos = {}
+            return json.load(handle), 0
+    panos, failed = {}, 0
     dlat = spacing_m / 111320.0
     dlon = spacing_m / (111320.0 * math.cos(math.radians(lat)))
     rings = int(radius_m / spacing_m)
-    calls = 0
-    for i in range(-rings, rings + 1):
-        for j in range(-rings, rings + 1):
-            if math.hypot(i * spacing_m, j * spacing_m) > radius_m:
-                continue
-            plat, plon = lat + i * dlat, lon + j * dlon
-            try:
-                parsed = parse_pano(_post(_body(plat, plon, 120.0)))
-            except Exception:  # transient RPC failure: keep scanning
-                parsed = None
-            calls += 1
-            if calls % 5 == 0:
-                time.sleep(0.2)  # <= 5 requests per second
-            if parsed and parsed["id"] not in panos:
-                panos[parsed["id"]] = parsed
+    grid = [(i, j) for i in range(-rings, rings + 1) for j in range(-rings, rings + 1)
+            if math.hypot(i * spacing_m, j * spacing_m) <= radius_m]
+    in_a_row = 0
+    for calls, (i, j) in enumerate(grid, 1):
+        try:
+            parsed, in_a_row = parse_pano(_post(_body(lat + i * dlat, lon + j * dlon, 120.0))), 0
+        except Exception:  # a failed lookup: counted, the scan goes on unless blocked
+            parsed, failed, in_a_row = None, failed + 1, in_a_row + 1
+            if in_a_row >= FAILS_MAX:
+                failed += len(grid) - calls
+                break
+        if calls % 5 == 0:
+            time.sleep(0.2)  # <= 5 requests per second
+        if parsed and parsed["id"] not in panos:
+            panos[parsed["id"]] = parsed
     rows = sorted(panos.values(),
                   key=lambda row: math.hypot(row["lat"] - lat, row["lon"] - lon))
-    with open(cache_path, "w") as handle:
+    path = cache_path[:-len(".json")] + "_partial.json" if failed else cache_path
+    with open(path + ".part", "w") as handle:  # cached_pano reads every grid file
         json.dump(rows, handle, indent=1)
-    return rows
+    os.replace(path + ".part", path)
+    return rows, failed
+
+
+def check(image, panos, matcher=None, verifier=None):
+    """The query photo against the views of ``panos`` (each with ``views``, cut_views
+    rows): {rows, leads, errors}. A row is a sphere with its best view; the best views of
+    the VERIFY_MAX best spheres above noise go to verify_pair, and a pass is a lead at the
+    sphere's recorded position. ``matcher(query, paths)`` gives match rows (or an error
+    dict), ``verifier(query, path)`` a verify_pair outcome; the defaults share one
+    MatchSession."""
+    from ..clues.verify import verify_failed
+    from ..clues.vmatch import FRAC50_NEGATIVE_MAX
+    sphere_of = {view["file"]: pano for pano in panos for view in pano.get("views") or []}
+    if not sphere_of:
+        return {"rows": [], "leads": [], "errors": []}
+    session = None
+    if matcher is None or verifier is None:
+        from ..clues.deepmatch import MatchSession
+        session = MatchSession(image)
+    try:
+        if matcher is None:
+            from ..clues.vmatch import match
+
+            def matcher(query, paths):  # the dense matcher alone: a failure is an error,
+                return match(query, paths, backend="roma", session=session)  # no fallback
+        if verifier is None:
+            from ..clues.verify import verify_pair
+
+            def verifier(query, path):
+                return verify_pair(query, path, session=session, diagnostics=False)
+        try:
+            ranked = matcher(image, list(sphere_of))
+        except Exception as exc:
+            ranked = {"error": f"{type(exc).__name__}: {exc}"}
+        if isinstance(ranked, dict):
+            error = f"matcher: {str(ranked.get('error'))[:200]}"
+            return {"rows": [], "leads": [], "errors": [error]}
+        # shortcut: all views share the dense matcher's top-K slots, so one sphere's
+        # neighbouring views can crowd out others; cap views per sphere if that shows
+        best = {}
+        for found in ranked:  # best first: a sphere's first row is its best view
+            pano = sphere_of.get(found.get("image"))
+            if pano and pano["id"] not in best:
+                best[pano["id"]] = {"id": pano["id"], "lat": round(pano["lat"], 6),
+                                    "lon": round(pano["lon"], 6),
+                                    "date": pano.get("date"), "view": found["image"],
+                                    "frac50": found.get("frac50"),
+                                    "verdict": found.get("verdict")}
+        rows = list(best.values())
+        errors = []
+        for row in [row for row in rows
+                    if (row["frac50"] or 0) > FRAC50_NEGATIVE_MAX][:VERIFY_MAX]:
+            try:
+                outcome = verifier(image, row["view"]) or {}
+            except Exception as exc:
+                outcome = {"reasons": [f"{type(exc).__name__}: {exc}"]}
+            if verify_failed(outcome):  # nothing was scored: unknown, never a "no"
+                row["same_place"] = None
+                errors.append(f"verify sphere {row['id']}: {outcome['reasons'][0]}"[:200])
+                continue
+            row["same_place"] = bool(outcome.get("same_place"))
+            row["band"] = outcome.get("band")
+    finally:
+        if session is not None:
+            session.close()
+    leads = [{key: row[key] for key in ("id", "lat", "lon", "date", "view", "frac50")}
+             for row in rows if row.get("same_place")]
+    return {"rows": rows, "leads": leads, "errors": errors}
 
 
 def cached_pano(panoid):
@@ -119,8 +198,9 @@ def download_equirect(pano, max_width=MAX_WIDTH):
     if not os.path.exists(out):
         time.sleep(0.3)
         data = http_bytes(url, timeout=120, headers={"User-Agent": UA})
-        with open(out, "wb") as handle:
+        with open(out + ".part", "wb") as handle:  # a cut-off write is never cached
             handle.write(data)
+        os.replace(out + ".part", out)
     return out
 
 

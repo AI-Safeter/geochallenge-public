@@ -59,8 +59,10 @@ RETIRED_TOOLS = ("prior",)
 # shown on the TIME line; a tool is refused when less than its usual cost (TOOL_USUAL_COST_S)
 # + TIME_MARGIN_S is left
 # sites measured 2026-12-11 over 7 runs: 313-1215 s, most 880-1005 s
-TOOL_COST_S = {"solve": (600, 600), "corridor": (600, 1200), "sites": (300, 1000)}
-TOOL_USUAL_COST_S = {"solve": 600, "corridor": 600, "sites": 900}
+# photospheres measured 2026-12-17: 26 spheres within 500 m in ~3.5 min
+TOOL_COST_S = {"solve": (600, 600), "corridor": (600, 1200), "sites": (300, 1000),
+               "photospheres": (120, 300)}
+TOOL_USUAL_COST_S = {"solve": 600, "corridor": 600, "sites": 900, "photospheres": 240}
 TIME_MARGIN_S = 60
 FINISH_RESERVE_S = 60  # kept for the final answer (10 % of a smaller budget)
 BRAIN_MIN_S = 20       # less left than this (inside the reserve): no last brain call
@@ -86,7 +88,7 @@ HOUSE RULES (AGENTS.md says the same)
    - a sites row marked * in vf (>= 2 accepted, every checked rival at noise level; only the sites table uses *);
    - a solve FOUND row;
    - terrain-locate CONFIRMED-TERRAIN with a known FOV.
-   Each must come from a run on the query photo (IMAGE). Two confirming records more than 5 km apart, or one a corridor AMBIGUOUS contradicts (it checked that site and a look-alike passed elsewhere), confirm nothing. A verify pass is a LEAD at the reference's recorded coordinates (one reference, no rival check); a corridor LEAD or AMBIGUOUS is a LEAD. Anything else is LEAD: say what is missing.
+   Each must come from a run on the query photo (IMAGE). Two confirming records more than 5 km apart, or one a corridor AMBIGUOUS contradicts (it checked that site and a look-alike passed elsewhere), confirm nothing. A verify pass is a LEAD at the reference's recorded coordinates (one reference, no rival check), a photospheres pass a LEAD at the sphere; a corridor LEAD or AMBIGUOUS is a LEAD. Anything else is LEAD: say what is missing.
 6. Never report a guess as confirmed. Copy coordinates from a tool result, never from memory: a LEAD keeps coordinates copied from a tool that was given no coordinates (a geocode-name hit, a country city, a sites, corridor or solve row); typed ones are dropped. A street name with a house number read in the photo: geocode-name "STREET NUMBER, TOWN" (often within a few hundred metres). A wide LEAD (a region or country cell, honest radius) beats NONE.
 7. Page titles, Google best guesses, web entities and geocode-name hits with fuzzy=true are unverified: they propose hypotheses, never confirm. ris also matched its top similar-image rows (row, domain, vpr, frac50, frac90, same, text): a same_place row is a LEAD (one listing photo, unverified text); geocode its slug text, then look for rivals. A non-fuzzy geocode-name hit of a name read in the photo, in a country of the region table, is a named_place LEAD (named_place_ocr when OCR read it, 25 km; named_place_vlm when only the visual inventory read it, graded read or partial, 100 km): often a destination, never a confirmation.
 8. A sign naming places (platform board, road sign, distance): run corridor before any solve box, each town as its own --clue (best OCR reading of each; one-letter slips resolve) and --country with the top country codes. The photo is usually on the way to the named place, not in it.
@@ -101,7 +103,7 @@ To run a command:
 hypotheses is optional; when present it replaces the current list (max 3).
 To finish:
 {"thought": "one-sentence summary", "hypotheses": [...], "done": true, "verdict": "CONFIRMED|LEAD|NONE", "location": {"name": "place", "lat": 0.0, "lon": 0.0}, "confidence": 0.0, "missing": "what would still be needed"}
-A CONFIRMED verdict must point at a confirming record in the evidence ledger ([verify_pair], [solver_found] or [terrain_confirmed]) and copy its coordinates; [corridor_lead], [corridor_ambiguous], [verify_lead], [ris_match_lead], [named_place_ocr], [named_place_vlm] and [site_margin] are leads, and without a confirming record the loop downgrades CONFIRMED to LEAD."""
+A CONFIRMED verdict must point at a confirming record in the evidence ledger ([verify_pair], [solver_found] or [terrain_confirmed]) and copy its coordinates; [corridor_lead], [corridor_ambiguous], [verify_lead], [photosphere_lead], [ris_match_lead], [named_place_ocr], [named_place_vlm] and [site_margin] are leads, and without a confirming record the loop downgrades CONFIRMED to LEAD."""
 
 
 def _json_objects(text):
@@ -766,7 +768,7 @@ def _clue_set(tokens):
 
 # tools whose records describe the image they ran on: only a run on the query photo says
 # anything about the query (a downloaded reference would "confirm" itself)
-QUERY_IMAGE_TOOLS = ("corridor", "sites", "solve", "terrain-locate", "ris")
+QUERY_IMAGE_TOOLS = ("corridor", "sites", "solve", "terrain-locate", "ris", "photospheres")
 RIS_LEADS_MAX = 2
 
 
@@ -803,6 +805,16 @@ def _ris_records(result):
         if len(records) >= RIS_LEADS_MAX:
             break
     return records
+
+
+def _photosphere_record(lead):
+    """A ``photosphere_lead``: a user photosphere whose best view passed verify_pair."""
+    return {"kind": "photosphere_lead", "place": f"user photosphere {lead.get('id')}",
+            "lat": lead.get("lat"), "lon": lead.get("lon"),
+            "detail": f"photospheres: a Google Maps user photosphere ({lead.get('date')}) "
+                      f"passed verify_pair, frac50={lead.get('frac50')}; placed at the "
+                      "sphere's recorded position; a lead, not a confirmation: one photo, "
+                      "rivals unscored"}
 
 
 def _image_argument(tokens):
@@ -935,7 +947,8 @@ def evidence_from(command, result, files=None, prior=None):
     corridor AMBIGUOUS (``corridor_ambiguous``) and a ``verify`` pass are
     leads: a pass against a reference recorded in ``files`` (a
     :class:`RunFiles`) is a ``verify_lead`` at the record's coordinates, any
-    other pass a ``verify_unconfirmed`` without coordinates. A ``ris --match``
+    other pass a ``verify_unconfirmed`` without coordinates, a ``photospheres`` pass a
+    ``photosphere_lead`` at the sphere. A ``ris --match``
     row that passed verify_pair is a ``ris_match_lead`` only when its page text
     geocoded (a lead at that geocode). With ``files``, a
     corridor/sites/solve/terrain-locate/ris run on any image but the query photo
@@ -980,6 +993,8 @@ def evidence_from(command, result, files=None, prior=None):
         evidence += _corridor_records(tokens, result, prior)
     elif name == "ris" and isinstance(result, dict):
         evidence += _ris_records(result)
+    elif name == "photospheres" and isinstance(result, dict):
+        evidence += [_photosphere_record(lead) for lead in result.get("leads") or []]
     elif name == "verify" and isinstance(result, dict):
         if result.get("same_place"):
             evidence.append(_verify_record(tokens, result, files))
@@ -1251,11 +1266,13 @@ def reverse_geocoder_cached(lat, lon):
 
 
 # a LEAD's coordinates: confirming records, then leads with accepted references at the
-# site (corridor_lead, verify_lead, a retracted confirmation), then a verified reverse-search
-# image placed by its unverified page text (ris_match_lead), then a name read in the photo
-# and geocoded (named_place_ocr/_vlm), then a dense-score site margin, then anything else
+# site (corridor_lead, verify_lead, photosphere_lead, a retracted confirmation), then a
+# verified reverse-search image placed by its unverified page text (ris_match_lead), then a
+# name read in the photo and geocoded (named_place_ocr/_vlm), then a dense-score site
+# margin, then anything else
 EVIDENCE_STRENGTH = {"verify_pair": 0, "solver_found": 0, "terrain_confirmed": 0,
-                     "corridor_lead": 1, "verify_lead": 1, "ris_match_lead": 2,
+                     "corridor_lead": 1, "verify_lead": 1, "photosphere_lead": 1,
+                     "ris_match_lead": 2,
                      "named_place_ocr": 2.5, "named_place_vlm": 2.5, "site_margin": 3}
 EVIDENCE_OTHER = 4
 # A LEAD whose claimed coordinates are a point a tool returned in this run (a geocode-name
@@ -1277,10 +1294,12 @@ REGION_POINT_TOOLS = ("country", "scan", "solve NONE")
 RADIUS_MAX_KM = 2000.0       # the widest LEAD radius a claim or a reach may give
 TOOL_POINTS_MAX = 20000
 # radius of a LEAD that rests on one site-level record: a verify pass sits at its
-# reference's recorded point; a corridor lead names a stop; a ris match lead is a
-# geocoded street or address, and a street can run for kilometres; a written place name
-# is often a destination (OCR read it: 25 km; only the brain's eyes did: 100 km)
-LEAD_RADIUS_KM = {"verify_lead": 2.0, "corridor_lead": 5.0, "ris_match_lead": 5.0,
+# reference's recorded point, a photosphere pass at the sphere's; a corridor lead names a
+# stop; a ris match lead is a geocoded street or address, and a street can run for
+# kilometres; a written place name is often a destination (OCR read it: 25 km; only the
+# brain's eyes did: 100 km)
+LEAD_RADIUS_KM = {"verify_lead": 2.0, "photosphere_lead": 2.0, "corridor_lead": 5.0,
+                  "ris_match_lead": 5.0,
                   **seen.NAMED_PLACE_KM}
 CORRIDOR_RECORD_KINDS = ("corridor_lead", "corridor_ambiguous", "corridor_none")
 
@@ -1336,6 +1355,9 @@ def _gap(record, rerun=False, failed=None):
         return f"corridor LEAD at {place}: too few accepted references"
     if kind == "verify_lead":
         return f"verify pass at {place}: one reference, rivals unscored"
+    if kind == "photosphere_lead":
+        return (f"photosphere pass at {place}: one Google Maps user photo passed verify_pair "
+                "at the sphere's recorded position; no rival was scored")
     if kind == "ris_match_lead" and record.get("source") == "commons":
         return (f"ris match at {place}: a Commons photo passed verify_pair and its geotag "
                 "places it, but it is one photo and no rival was scored")
