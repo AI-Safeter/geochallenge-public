@@ -16,8 +16,6 @@ albumentations==2.0.8
 loguru==0.8.0
 huggingface_hub
 safetensors==0.8.0
-pyproj==3.7.1
-shapely==2.1.2
 requests
 tqdm
 pytest
