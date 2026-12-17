@@ -57,6 +57,8 @@ REGISTRY = (
          "Slow, network-bound; run once. Keeps the saved page for `sites`. "
          "Similar-image page titles are UNVERIFIED attribution: they only propose "
          "hypotheses, they never confirm a place (the prelude runs it without --match). "
+         "Without --match it still verifies the Commons files among the top 10 rows "
+         "(at most 3, ~40 s): a pass is a LEAD, at the file's own geotag when it has one. "
          "--match (minutes of matcher time; for a landmark the titles name) downloads the top 12 "
          "similar-image rows (OUT/ris/rows) and ranks them against the query: table "
          "row, domain, vpr, frac50, frac90, same (verify_pair), text (image URL slug, "

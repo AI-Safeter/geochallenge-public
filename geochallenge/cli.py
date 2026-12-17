@@ -1162,13 +1162,33 @@ def cmd_ris(args):
     texts = [row.get("title") for row in ris_rows_from_html(html)
              if row.get("title")]  # titles only: descriptions are page noise
     names, places = _names_and_places(texts, args.no_geocode)
+    from . import ris_rows
+    from .ris_rows import compact_rows, stderr_log
     if not args.match:
-        return {"status": status["status"], "page": status["page"], "rows": len(rows),
-                "row_details": details, "name_frequencies": names,
-                "candidate_places": places, "downloaded": 0, "top": []}, None
+        result = {"status": status["status"], "page": status["page"], "rows": len(rows),
+                  "row_details": details, "name_frequencies": names,
+                  "candidate_places": places, "downloaded": 0, "top": []}
+        commons = [row for row in ({**row, "row": index} for index, row
+                                   in enumerate(similar_rows(html), 1))
+                   if row["row"] <= ris_rows.COMMONS_TOP and ris_rows.commons_file(row.get("url"))]
+        if not commons:
+            return result, None
+        # the Commons files among the top rows only (no counts: the page was not matched)
+        try:
+            matched = ris_rows.match_rows(args.image, commons[:ris_rows.COMMONS_MAX], out,
+                                          limit=ris_rows.COMMONS_MAX, backend=args.backend,
+                                          geocode=not args.no_geocode, log=stderr_log)
+        except Exception as exc:  # the page's names stand without the check
+            error = f"Commons check: {type(exc).__name__}: {exc}"[:300]
+            return {**result, "errors": [error]}, None
+        return {"status": result["status"], "page": result["page"],
+                "table": matched["table"], "leads": matched["leads"],
+                "errors": matched["errors"], **result,
+                "downloaded": matched["counts"]["downloaded"],
+                "top": compact_rows(matched["rows"])}, None
     # the top similar-image rows against the query: downloaded under OUT/rows, ranked by the
     # matcher, verify_pair on the best; a same_place row whose text geocodes is a lead
-    from .ris_rows import compact_rows, match_rows, stderr_log
+    match_rows = ris_rows.match_rows
     matched = match_rows(args.image, similar_rows(html), out, limit=args.max_images,
                          backend=args.backend, geocode=not args.no_geocode, log=stderr_log)
     # the table first: an agent reads this result cut at a few thousand characters

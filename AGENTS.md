@@ -14,7 +14,8 @@ attachment (`--text-only`) every fact comes from a tool output.
 1. Start from the prelude (already run): `exif`, `ocr` (skipped without an
    OCR engine), `ris`, `lens` (Google; skipped without an API key or the Lens
    Chrome, never retry it) and `country`; run `sites` yourself when a page title names a place.
-   `ris --match` (not in the prelude) matches the rows: same_place rows are
+   `ris` verifies the Commons files among its top rows (a pass is a lead at
+   the file's geotag); `ris --match` (not in the prelude) matches all the rows: same_place rows are
    leads; geocode their slug text, then look for rivals. Read the TIME line: a
    slow tool is refused when less than its cost + 60 s is left.
 2. Keep at most 3 hypotheses, each naming the tool result behind it:

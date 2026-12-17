@@ -166,7 +166,8 @@ default and `--pretty` indents it.
 ## Agent workflow
 
 1. **read the photo**: the prelude (`exif`, `country`, `ocr`, `ris` without
-   `--match`, `lens` with a Google key or the Lens Chrome) runs first, in `agent` and in
+   `--match` but verifying the Commons files among its top rows, `lens` with a Google
+   key or the Lens Chrome) runs first, in `agent` and in
    `session start`; run `sites` yourself when a ris/lens page title names a place.
 2. **narrow**: `geocode-name` (a street with a house number read in the photo:
    `geocode-name "STREET NUMBER, TOWN"`), `reverse`, `wikipedia`, `commons`, `osm`,

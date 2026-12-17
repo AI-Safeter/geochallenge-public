@@ -789,14 +789,17 @@ def _ris_records(result):
         if not numbers:
             continue  # no same_place row behind it: a text geocode alone is no match
         best = lead.get("best_frac50")
+        commons = lead.get("source") == "commons"
+        placed = ("placed by the Commons file's own geotag" if commons else
+                  f"their page text '{lead.get('query')}' geocodes to "
+                  f"{str(lead.get('label') or '?')[:90]}")
         records.append({
-            "kind": "ris_match_lead", "place": lead.get("place"),
+            "kind": "ris_match_lead", "place": lead.get("place"), "source": lead.get("source"),
             "lat": lead["lat"], "lon": lead["lon"], "rows": numbers,
             "detail": (f"ris: {len(numbers)} reverse-search image(s) (rows "
                        f"{','.join(str(number) for number in numbers)}, best frac50 {best}) "
-                       f"passed verify_pair; their page text '{lead.get('query')}' geocodes "
-                       f"to {str(lead.get('label') or '?')[:90]}; a lead, not a "
-                       "confirmation: listing photos, unverified text, rivals unscored")})
+                       f"passed verify_pair; {placed}; a lead, not a confirmation: one "
+                       "photo per row, rivals unscored")})
         if len(records) >= RIS_LEADS_MAX:
             break
     return records
@@ -1333,6 +1336,9 @@ def _gap(record, rerun=False, failed=None):
         return f"corridor LEAD at {place}: too few accepted references"
     if kind == "verify_lead":
         return f"verify pass at {place}: one reference, rivals unscored"
+    if kind == "ris_match_lead" and record.get("source") == "commons":
+        return (f"ris match at {place}: a Commons photo passed verify_pair and its geotag "
+                "places it, but it is one photo and no rival was scored")
     if kind == "ris_match_lead":
         return (f"ris match at {place}: reverse-search image(s) passed verify_pair, but the "
                 "place comes from their unverified page text and no rival was scored")

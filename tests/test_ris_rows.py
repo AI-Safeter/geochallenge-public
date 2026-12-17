@@ -308,12 +308,13 @@ class TestMatchRows(unittest.TestCase):
         self.assertIn("errors: matcher: worker died", result["table"])
         self.assertEqual(result["counts"]["downloaded"], 6)
 
-    def test_a_spent_budget_skips_verify_but_keeps_the_ranking(self):
+    def test_a_spent_budget_still_verifies_the_best_row_and_keeps_the_ranking(self):
+        # a user photo (2026-12-17): 515 s waiting for the GPU spent the budget, and the
+        # best row, the very spot, went unverified
         result, verified = self.run_rows(budget_s=0)
-        self.assertEqual(verified, [])
+        self.assertEqual(verified, [2])
         self.assertEqual(result["counts"]["matched"], 6)
-        self.assertEqual(result["leads"], [])
-        self.assertTrue(any("verify skipped for row 2: step budget" in error
+        self.assertTrue(any("verify skipped for row 3: step budget" in error
                             for error in result["errors"]))
         self.assertIn("0.2400", result["table"])
 
@@ -416,6 +417,140 @@ class TestRisCommandShape(unittest.TestCase):
         self.assertEqual(list(result)[-1], "row_details")
         self.assertEqual(seen["urls"], [row["url"] for row in six_rows()])
         self.assertEqual((seen["limit"], seen["geocode"]), (12, False))
+
+
+COMMONS = "https://upload.wikimedia.org/wikipedia/commons"
+
+
+class TestCommonsRows(unittest.TestCase):
+    def test_a_commons_image_url_names_its_file(self):
+        self.assertEqual(ris_rows.commons_file(f"{COMMONS}/6/67/Fortville_ramparts_tower.jpg"),
+                         "File:Fortville ramparts tower.jpg")
+        self.assertEqual(ris_rows.commons_file(
+            f"{COMMONS}/thumb/6/67/Fortville_%C3%A9cho.jpg/1200px-Fortville_%C3%A9cho.jpg"),
+            "File:Fortville écho.jpg")
+        for url in ("https://img1.example.org/p/1.jpg",
+                    "https://upload.wikimedia.org/wikipedia/en/6/67/Local_file.jpg", None):
+            self.assertIsNone(ris_rows.commons_file(url))
+
+    def test_a_spent_budget_still_places_a_passing_commons_file_by_its_geotag(self):
+        rows = [{"row": 7, "url": f"{COMMONS}/6/67/Fortville_tower.jpg", "title": None,
+                 "description": None, "page": None}]
+        verified = []
+        with mock.patch("geochallenge.sites.commons_coords",
+                        return_value=[{"lat": 10.5, "lon": 20.25, "source": "commons"}]):
+            result = match_rows("query.jpg", rows, tempfile.mkdtemp(), budget_s=0,
+                                fetch=fake_fetch({rows[0]["url"]: image_bytes()}),
+                                matcher=lambda _q, paths: [{"image": paths[0], "frac50": 0.2,
+                                                            "score": 0.2}],
+                                verifier=lambda _q, _p: {"same_place": True, "band": "same"},
+                                geocoder=fake_geocoder({}))
+        self.assertEqual([(lead["lat"], lead["lon"], lead["rows"]) for lead in result["leads"]],
+                         [(10.5, 20.25, [7])])  # the page's row number kept as well
+
+    def test_a_raster_original_is_fetched_and_the_thumbnail_is_the_fallback(self):
+        thumb = f"{COMMONS}/thumb/6/67/Fortville_tower.jpg/240px-Fortville_tower.jpg"
+        original = f"{COMMONS}/6/67/Fortville_tower.jpg"
+        svg = f"{COMMONS}/thumb/1/1a/Fortville_map.svg/1280px-Fortville_map.svg.png"
+        self.assertEqual(ris_rows.commons_original(thumb), original)
+        self.assertEqual(ris_rows.commons_original(svg), svg)  # no raster original
+        fetch = fake_fetch({original: ValueError("too large"), thumb: image_bytes()})
+        rows = download_rows([{"row": 1, "url": thumb}], tempfile.mkdtemp(), fetch=fetch)
+        self.assertTrue(rows[0].get("file"), rows[0])
+        self.assertEqual(fetch.calls, [original, thumb])
+
+    def test_a_commons_thumbnail_is_downloaded_from_its_original_file(self):
+        # Wikimedia refuses non-standard thumbnail widths (HTTP 400, 2026), and a standard
+        # width wider than the original is a 404: the original always exists
+        thumb = f"{COMMONS}/thumb/6/67/Fortville_tower.jpg/240px-Fortville_tower.jpg"
+        fetch = fake_fetch({f"{COMMONS}/6/67/Fortville_tower.jpg": image_bytes()})
+        rows = download_rows([{"row": 1, "url": thumb}], tempfile.mkdtemp(), fetch=fetch)
+        self.assertTrue(rows[0].get("file"), rows[0])
+        self.assertEqual(fetch.calls, [f"{COMMONS}/6/67/Fortville_tower.jpg"])
+
+    def test_a_passing_commons_file_is_placed_by_its_own_geotag(self):
+        rows = [{"url": f"{COMMONS}/6/67/Fortville_tower.jpg", "title": None,
+                 "description": None, "page": None},
+                {"url": f"{COMMONS}/6/68/Glenmoor_road.jpg", "title": None,
+                 "description": None, "page": None}]
+        geotags = {"File:Fortville tower.jpg": [{"lat": 10.5, "lon": 20.25, "source": "commons",
+                                                 "label": "File:Fortville tower.jpg"}]}
+        verified = []
+        with mock.patch("geochallenge.sites.commons_coords",
+                        side_effect=lambda title: geotags.get(title, [])):
+            result = match_rows("query.jpg", rows, tempfile.mkdtemp(),
+                                fetch=fake_fetch({row["url"]: image_bytes() for row in rows}),
+                                matcher=fake_matcher({1: 0.2, 2: 0.1}),
+                                verifier=fake_verifier({1, 2}, verified),
+                                geocoder=fake_geocoder({}))
+        self.assertEqual(len(result["leads"]), 1)  # row 2 has no geotag and no town
+        lead = result["leads"][0]
+        self.assertEqual((lead["lat"], lead["lon"], lead["rows"], lead["source"]),
+                         (10.5, 20.25, [1], "commons"))
+        from geochallenge.agent import loop
+        record = loop._ris_records({"leads": result["leads"], "top": result["rows"]})[0]
+        self.assertIn("placed by the Commons file's own geotag", record["detail"])
+        self.assertNotIn("page text", loop._gap(record))
+
+    def test_without_match_the_commons_rows_on_top_are_checked(self):
+        from types import SimpleNamespace
+        from geochallenge import cli
+        urls = [f"https://img{n}.example.org/p/{n}.jpg" for n in range(1, 30)]
+        for n in (2, 4, 5, 6, 25):  # page rows that are Commons files
+            urls[n - 1] = f"{COMMONS}/thumb/1/1{n}/Fortville_{n}.jpg/500px-Fortville_{n}.jpg"
+        folder = tempfile.mkdtemp()
+        page = os.path.join(folder, "page.html")
+        with open(page, "w", encoding="utf-8") as handle:
+            handle.write(yandex_page([(url, "Fortville") for url in urls]))
+        args = SimpleNamespace(image="query.jpg", out=os.path.join(folder, "ris"), page=page,
+                               max_images=12, backend="auto", no_geocode=True, match=False)
+        seen = {}
+
+        def fake_match_rows(image, rows, out, **kw):
+            seen.update(rows=[row["row"] for row in rows], **kw)
+            return {"rows": rows, "leads": [], "table": "ris rows matched: 3/3",
+                    "counts": {"downloaded": 3}, "errors": [], "timings": {}}
+        with mock.patch.object(ris_rows, "match_rows", fake_match_rows):
+            result, _text = cli.cmd_ris(args)
+        self.assertEqual(seen["rows"], [2, 4, 5][:ris_rows.COMMONS_MAX])
+        self.assertEqual(list(result)[:3], ["status", "page", "table"])
+        self.assertNotIn("counts", result)  # the page as a whole was not matched
+        self.assertEqual([row["row"] for row in result["top"]], seen["rows"])
+
+    def commons_page(self, commons_rows):
+        from types import SimpleNamespace
+        urls = [f"https://img{n}.example.org/p/{n}.jpg" for n in range(1, 30)]
+        for n in commons_rows:
+            urls[n - 1] = f"{COMMONS}/1/1{n}/Fortville_{n}.jpg"
+        folder = tempfile.mkdtemp()
+        page = os.path.join(folder, "page.html")
+        with open(page, "w", encoding="utf-8") as handle:
+            handle.write(yandex_page([(url, "Fortville") for url in urls]))
+        return SimpleNamespace(image="query.jpg", out=os.path.join(folder, "ris"), page=page,
+                               max_images=12, backend="auto", no_geocode=True, match=False)
+
+    def test_a_commons_row_below_the_top_ten_is_not_checked(self):
+        from geochallenge import cli
+        seen = {}
+
+        def fake_match_rows(image, rows, out, **kw):
+            seen["rows"] = [row["row"] for row in rows]
+            return {"rows": rows, "leads": [], "table": "t", "counts": {"downloaded": 1},
+                    "errors": [], "timings": {}}
+        with mock.patch.object(ris_rows, "match_rows", fake_match_rows):
+            cli.cmd_ris(self.commons_page([2, 11]))
+        self.assertEqual(seen["rows"], [2])
+
+    def test_a_failing_commons_check_keeps_the_plain_result(self):
+        from geochallenge import cli
+
+        def broken(*_args, **_kw):
+            raise RuntimeError("matcher worker died")
+        with mock.patch.object(ris_rows, "match_rows", broken):
+            result, _text = cli.cmd_ris(self.commons_page([2]))
+        self.assertEqual((result["status"], result["rows"]), ("ok", 29))
+        self.assertIn("candidate_places", result)
+        self.assertIn("matcher worker died", result["errors"][0])
 
 
 def ris_result(leads, top):

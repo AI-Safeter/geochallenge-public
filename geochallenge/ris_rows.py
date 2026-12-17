@@ -38,6 +38,10 @@ DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024
 MIN_SIDE = 64           # smaller images are icons, not photos
 GEOCODE_LOOKUPS = 10    # geocoder calls for the same_place rows' text, all rows together
 GEOCODE_SPREAD_KM = 20.0  # hits of one query farther apart: an ambiguous name, not a place
+# plain `ris` verifies the Commons files among the top similar rows: on a landmark photo
+# (2026-12-17) the first row was a Commons photo of the very spot, and nothing checked it
+COMMONS_TOP = 10
+COMMONS_MAX = 3
 LEAD_KM = 5.0           # same_place rows whose places lie this close support one lead
 LEADS_MAX = 3
 TEXT_CHARS = 56
@@ -93,6 +97,27 @@ in at near and for from with by to house apt no
 ADDRESS_MARKERS = re.compile(r"(?i)(?:по адресу|адрес:|address:)\s*")
 _TOKEN = re.compile(r"[\w'’.-]+")
 _ORDINAL = re.compile(r"^\d{1,3}(?:-[^\W\d_]{1,3})?$")  # 12, 12-й, 78-ya
+
+
+def commons_file(url):
+    """'File:NAME' of a Commons image URL on upload.wikimedia.org (a thumbnail too), else None."""
+    parts = urllib.parse.urlparse(url or "")
+    if parts.netloc != "upload.wikimedia.org" or not parts.path.startswith("/wikipedia/commons/"):
+        return None
+    segments = parts.path.split("/")
+    name = segments[-2] if "/thumb/" in parts.path else segments[-1]
+    return "File:" + urllib.parse.unquote(name).replace("_", " ")
+
+
+def commons_original(url):
+    """A Commons thumbnail URL's original photo (jpg/png/webp), else the URL: Wikimedia
+    refuses non-standard thumbnail widths (HTTP 400, 2026) and a standard one wider than the
+    original is a 404. An SVG, TIFF or PDF original is no photo: its thumbnail stays."""
+    if not (commons_file(url) and "/thumb/" in url):
+        return url
+    original = url.rpartition("/")[0].replace("/wikipedia/commons/thumb/",
+                                               "/wikipedia/commons/", 1)
+    return original if original.lower().endswith((".jpg", ".jpeg", ".png", ".webp")) else url
 
 
 def _hash_like(token):
@@ -423,8 +448,16 @@ def download_rows(rows, folder, fetch=None, deadline_s=DOWNLOAD_DEADLINE_S, work
             path = os.path.join(folder, stem + ext)
             if os.path.exists(path) and os.path.getsize(path) > 0:
                 return {"file": path}
+        original = commons_original(url)
         try:
-            data, ext = image_payload(fetch(url))
+            try:
+                # shortcut: a huge original is read whole before the size check; cap the
+                # read in polite_get if Commons rows start missing the deadline
+                data, ext = image_payload(fetch(original))
+            except Exception:
+                if original == url:
+                    raise
+                data, ext = image_payload(fetch(url))  # the thumbnail the page gave
             return {"file": write_upright(os.path.join(folder, stem + ext), data)}
         except Exception as exc:  # recorded per row: one dead link never stops the step
             return {"error": _short_error(exc, url)}
@@ -485,6 +518,19 @@ def row_text(row):
     return row
 
 
+def place_by_geotag(rows):
+    """A passing Commons file's own geotag (where that photo was taken) as its ``place``."""
+    from .sites import commons_coords
+    for row in rows:
+        title = commons_file(row.get("url")) if row.get("same_place") else None
+        hit = (commons_coords(title) or [None])[0] if title else None
+        if hit:
+            row["place"] = {"query": title, "lat": round(float(hit["lat"]), 6),
+                            "lon": round(float(hit["lon"]), 6),
+                            "label": f"{title} (Commons geotag)", "source": "commons",
+                            "with_city": True}
+
+
 def resolve_rows(rows, geocoder, lookups=GEOCODE_LOOKUPS):
     """Geocode the place text of the same_place rows until ``lookups`` geocoder calls are
     spent. Round by round: every row's best query first (best match first), then every
@@ -540,7 +586,8 @@ def leads_from(rows):
                           "lat": place["lat"], "lon": place["lon"], "label": place["label"],
                           "query": place["query"], "rows": [row["row"]],
                           "domains": [row.get("domain")], "best_frac50": row.get("frac50"),
-                          "with_city": bool(place.get("with_city"))})
+                          "with_city": bool(place.get("with_city")),
+                          "source": place.get("source")})
         else:
             lead["rows"].append(row["row"])
             lead["domains"].append(row.get("domain"))
@@ -603,8 +650,8 @@ def match_rows(image, rows, out_dir, limit=ROWS, backend="auto", fetch=None, mat
     from .clues.vmatch import FRAC50_NEGATIVE_MAX
     started = time.time()
     timings, errors = {}, []
-    picked = [{**row, "row": index} for index, row in enumerate(rows or [], 1)
-              if row.get("url")][:limit]
+    picked = [{"row": index, **row} for index, row in enumerate(rows or [], 1)
+              if row.get("url")][:limit]  # a row numbered by its page keeps that number
     for row in picked:
         row_text(row)
     mark = time.time()
@@ -652,7 +699,9 @@ def match_rows(image, rows, out_dir, limit=ROWS, backend="auto", fetch=None, mat
                         and row["frac50"] > FRAC50_NEGATIVE_MAX),
                        key=lambda row: -(row.get("score") or 0.0))[:verify_max]
         for row in above:
-            if time.time() - started > budget_s:
+            # the best row is verified whatever the clock says: a GPU wait can spend the
+            # budget before any verify runs
+            if row is not above[0] and time.time() - started > budget_s:
                 errors.append(f"verify skipped for row {row['row']}: step budget "
                               f"{budget_s:g}s used")
                 continue
@@ -674,6 +723,7 @@ def match_rows(image, rows, out_dir, limit=ROWS, backend="auto", fetch=None, mat
     mark = time.time()
     lookups = 0
     if geocode and any(row.get("same_place") for row in picked):
+        place_by_geotag(picked)  # a few Commons API calls: the budget never skips them
         if time.time() - started > budget_s:
             errors.append(f"geocoding skipped: step budget {budget_s:g}s used")
         else:
