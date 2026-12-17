@@ -1,0 +1,6 @@
+# .cache/venv_lens_win (Windows Python, WSL only): Google Lens in the owner's installed Chrome
+# through undetected-chromedriver (geochallenge/providers/lens_uc_win.py). setuptools gives
+# undetected-chromedriver the distutils it still imports on Python 3.12+.
+undetected-chromedriver==3.5.5
+selenium==4.55.0
+setuptools==84.2.1

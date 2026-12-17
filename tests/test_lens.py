@@ -123,6 +123,7 @@ class TestKeylessRoute(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": ""}), \
                 mock.patch.object(ris_lens, "bridge_python", return_value=bridge), \
+                mock.patch.object(ris_lens, "uc_python", return_value=None), \
                 mock.patch.object(ris_lens, "vision_search", return_value=ok) as api, \
                 mock.patch.object(ris_lens, "chrome_search", return_value=ok) as chrome, \
                 mock.patch.object(ris_lens.subprocess, "run") as run, \
@@ -144,7 +145,8 @@ class TestKeylessRoute(unittest.TestCase):
         self.assertFalse(written)  # an earlier lens.json is never overwritten
         self.assertIn("GOOGLE_VISION_API_KEY", result["note"])
         self.assertIn("--wait 300", result["note"])
-        self.assertNotIn("setup.sh", result["note"])  # the bridge is already there
+        self.assertNotIn("setup.sh --lens-chrome", result["note"])  # already there
+        self.assertIn("setup.sh --lens-uc", result["note"])  # the route without a person
 
     def test_wait_uses_the_chrome_bridge(self):
         result, chrome, written = self._search(wait=300, bridge="py.exe")
@@ -169,6 +171,7 @@ class TestKeylessRoute(unittest.TestCase):
             args = cli.build_parser().parse_args(["lens", "q.jpg", "--out", out])
             with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": ""}), \
                     mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"), \
+                    mock.patch.object(ris_lens, "uc_python", return_value=None), \
                     mock.patch.object(ris_lens, "chrome_search") as chrome, \
                     mock.patch.object(ris_lens.subprocess, "run") as run:
                 result, _ = cli.cmd_lens(args)
@@ -358,7 +361,8 @@ class TestIntegration(unittest.TestCase):
         from geochallenge.agent.registry import brain_registry, check_command
         with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": "K"}):
             self.assertIn("lens", [tool.name for tool in brain_registry(vision=False)])
-        with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": ""}):
+        with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": ""}), \
+                mock.patch.object(ris_lens, "uc_python", return_value=None):
             registry = brain_registry(vision=False)
         self.assertNotIn("lens", [tool.name for tool in registry])
         _, error = check_command("lens q.jpg --out o/lens --wait 300", registry)
@@ -373,7 +377,8 @@ class TestIntegration(unittest.TestCase):
         self.assertIn("lens", loop.PRELUDE_TOOLS)
         self.assertIn("lens", cli.build_parser().parse_args(["agent", "q.jpg", "--out", "o"]).prelude)
         with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": "", "GOOGLE_API_KEY": "x"}), \
-                mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"):
+                mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"), \
+                mock.patch.object(ris_lens, "uc_python", return_value=None):
             self.assertIsNone(ris_lens.api_key())  # a generic Google key never uploads photos
             self.assertFalse(loop._lens_available())  # the Chrome bridge is for a person
         with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": "K"}):
@@ -406,12 +411,14 @@ class TestIntegration(unittest.TestCase):
         return [tokens[0] for tokens in calls], entries
 
     def test_prelude_skips_lens_without_a_key(self):
-        with mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"):
+        with mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"), \
+                mock.patch.object(ris_lens, "uc_python", return_value=None):
             commands, entries = self._prelude({"GOOGLE_VISION_API_KEY": ""})
         self.assertEqual(commands, ["exif", "country"])
         skipped = [entry for entry in entries if entry["phase"] == "prelude_skipped"]
         self.assertEqual(skipped, [{"step": 1, "phase": "prelude_skipped", "tool": "lens",
-                                    "reason": "no GOOGLE_VISION_API_KEY"}])
+                                    "reason": "no GOOGLE_VISION_API_KEY and no Lens Chrome "
+                                              "(bash setup.sh --lens-uc)"}])
         steps = [entry["step"] for entry in entries if entry["phase"] == "prelude"]
         self.assertEqual(steps, [0, 1])  # the skip costs no step
 
@@ -421,6 +428,151 @@ class TestIntegration(unittest.TestCase):
         self.assertNotIn("prelude_skipped", [entry["phase"] for entry in entries])
         lens = next(entry for entry in entries if entry.get("command", "").startswith("lens"))
         self.assertTrue(lens["command"].endswith("/agent/lens"))
+
+
+GOTO = "https://www.google.com/goto?url="
+LENS_PAGE = {"status": "ok", "url": "https://www.google.com/search?vsrid=x&udm=26",
+             "text": "AI Overview The structure looks like a sentry box on the walls of "
+                     "Fortville. Visual matches Fortville ramparts at dusk",
+             "links": [["https://support.google.com/websearch/answer/1", "Accessibility help"],
+                       ["https://www.google.com/webhp?hl=en", "Google home"],
+                       ["https://www.google.com/search?vsrid=x&udm=48", "Exact matches"],
+                       [GOTO + "AAA", "Photosite"],
+                       [GOTO + "AAA", "Photosite Fortville ramparts at dusk, a sentry box"],
+                       [GOTO + "BBB", "Travelsite PANORAMA CAFE, Fortville - Reviews"],
+                       ["https://policies.google.com/terms", "Terms"]]}
+
+
+class TestLensChrome(unittest.TestCase):
+    """Keyless Lens in the owner's Chrome through undetected-chromedriver (lens_uc_win.py):
+    no person needed, so the prelude and the brain may run it."""
+
+    def test_wrapped_result_links_become_rows_one_per_target(self):
+        rows = ris_lens.parse_lens_links(LENS_PAGE["links"])
+        self.assertEqual([row["title"] for row in rows],
+                         ["Photosite Fortville ramparts at dusk, a sentry box",
+                          "Travelsite PANORAMA CAFE, Fortville - Reviews"])
+        self.assertTrue(all(row["kind"] == "page" for row in rows))
+
+    def test_keyless_search_runs_the_lens_chrome_and_saves_its_rows(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            image = planted_jpeg(os.path.join(tmp, "q.jpg"))
+            out = os.path.join(tmp, "lens")
+            done = mock.Mock(stdout=json.dumps(LENS_PAGE), returncode=0, stderr="")
+            with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": ""}), \
+                    mock.patch.object(ris_lens, "uc_python", return_value="lensuc.exe"), \
+                    mock.patch.object(ris_lens, "windows_path", side_effect=lambda p: "W:" + p), \
+                    mock.patch.object(ris_lens.subprocess, "run", return_value=done) as run:
+                result = ris_lens.search(image, out)
+                with Image.open(os.path.join(out, "lens_query.jpg")) as sent:
+                    self.assertEqual(len(sent.getexif()), 0)
+                with open(os.path.join(out, "lens_query.jpg"), "rb") as sent:
+                    assert_no_markers(self, sent.read())
+                with open(os.path.join(out, "lens.json"), encoding="utf-8") as handle:
+                    saved = json.load(handle)
+        command = run.call_args[0][0]
+        self.assertEqual(command[0], "lensuc.exe")
+        self.assertTrue(command[3].endswith("lens_uc_win.py"))
+        self.assertEqual((result["status"], result["engine"]), ("ok", "lens-uc"))
+        self.assertEqual(len(result["rows"]), 2)
+        self.assertIn("Fortville", result["text"])
+        self.assertEqual(saved["engine"], "lens-uc")
+
+    def test_a_captcha_is_reported_and_nothing_else_is_tried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done = mock.Mock(stdout=json.dumps({"status": "captcha", "note": "google captcha"}),
+                             returncode=0, stderr="")
+            with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": ""}), \
+                    mock.patch.object(ris_lens, "uc_python", return_value="lensuc.exe"), \
+                    mock.patch.object(ris_lens, "windows_path", side_effect=lambda p: "W:" + p), \
+                    mock.patch.object(ris_lens, "chrome_search") as chrome, \
+                    mock.patch.object(ris_lens.subprocess, "run", return_value=done) as run:
+                result = ris_lens.search(planted_jpeg(os.path.join(tmp, "q.jpg")),
+                                         os.path.join(tmp, "lens"))
+        self.assertEqual(result["status"], "captcha")
+        self.assertEqual(run.call_count, 1)
+        chrome.assert_not_called()
+
+    def test_wait_still_asks_a_person_in_the_playwright_chrome(self):
+        ok = {"status": "ok", "rows": [], "images": []}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": ""}), \
+                mock.patch.object(ris_lens, "uc_python", return_value="lensuc.exe"), \
+                mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"), \
+                mock.patch.object(ris_lens, "uc_search") as uc, \
+                mock.patch.object(ris_lens, "chrome_search", return_value=ok) as chrome:
+            ris_lens.search("q.jpg", os.path.join(tmp, "lens"), wait=300)
+        chrome.assert_called_once()
+        uc.assert_not_called()
+
+    def test_the_lens_chrome_offers_lens_to_the_prelude_and_the_brain(self):
+        from geochallenge.agent import loop
+        from geochallenge.agent.registry import brain_registry
+        with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": ""}), \
+                mock.patch.object(ris_lens, "uc_python", return_value="lensuc.exe"):
+            self.assertTrue(loop._lens_available())
+            self.assertIn("lens", [tool.name for tool in brain_registry(vision=False)])
+
+    def test_a_brain_never_opens_the_person_route(self):
+        from geochallenge.agent.registry import REGISTRY, check_command
+        for line in ("lens q.jpg --out o/lens --wait 300", "lens q.jpg --wait=300",
+                     "lens q.jpg --out o/lens --wai 300", "lens q.jpg --w=300"):
+            _, error = check_command(line, REGISTRY)
+            self.assertIn("--wait", error, line)
+        self.assertIsNone(check_command("lens q.jpg --out o/lens", REGISTRY)[1])
+
+    def test_lens_takes_no_abbreviated_options(self):
+        from geochallenge import cli
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr", io.StringIO()):
+            cli.build_parser().parse_args(["lens", "q.jpg", "--wai", "300"])
+
+    def test_lens_command_shows_the_results_page_text(self):
+        from geochallenge import cli
+        page = {"status": "ok", "engine": "lens-uc", "rows": ris_lens.parse_lens_links(
+            LENS_PAGE["links"]), "text": LENS_PAGE["text"], "json": "o/lens.json"}
+        args = cli.build_parser().parse_args(["lens", "q.jpg", "--out", "o", "--no-geocode"])
+        with mock.patch.object(ris_lens, "search", return_value=page):
+            result, _ = cli.cmd_lens(args)
+        self.assertIn("Fortville", result["page_text"])
+        self.assertEqual(len(result["pages"]), 2)
+
+
+
+class TestLensChromeScript(unittest.TestCase):
+    """providers/lens_uc_win.py runs on Windows; its driver logic is tested with a fake uc."""
+
+    def fake_uc(self, chrome):
+        fake = mock.MagicMock()
+        fake.Chrome.side_effect = chrome
+        fake.patcher.Patcher = type("Patcher", (), {"data_path": "home"})
+        return fake
+
+    def test_a_driver_for_a_newer_chrome_is_retried_once_pinned(self):
+        from geochallenge.providers import lens_uc_win
+        made = []
+
+        def chrome(options=None, version_main=None):
+            made.append(version_main)
+            if version_main is None:
+                raise RuntimeError("session not created: This version of ChromeDriver only "
+                                   "supports Chrome version 146\nCurrent browser version is "
+                                   "145.0.7632.6 with binary path C:\\chrome.exe")
+            return "driver"
+        with mock.patch.dict("sys.modules", {"undetected_chromedriver": self.fake_uc(chrome)}):
+            driver = lens_uc_win.build_driver("profile", "drivers")
+        self.assertEqual((driver, made), ("driver", [None, 145]))
+
+    def test_the_deadline_quits_chrome_and_still_prints_one_answer(self):
+        from geochallenge.providers import lens_uc_win
+        driver, printed, exits = mock.Mock(), [], []
+        lens_uc_win.DRIVER.append(driver)
+        self.addCleanup(lens_uc_win.DRIVER.clear)
+        lens_uc_win.abort(write=printed.append, leave=exits.append)
+        driver.quit.assert_called_once()
+        self.assertEqual(json.loads(printed[0])["status"], "error")
+        self.assertIn("deadline", json.loads(printed[0])["error"])
+        self.assertEqual(exits, [0])
 
 
 if __name__ == "__main__":

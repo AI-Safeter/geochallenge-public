@@ -231,10 +231,11 @@ def summarize(obj, limit=RESULT_CHARS):
 
 
 def _lens_available():
-    """Google search runs unasked only through the Vision API: keyless Lens meets a
-    captcha, and its Chrome route is for a person (lens --wait N), never the agent."""
-    from ..providers.ris_lens import api_key
-    return bool(api_key())
+    """Google search runs unasked through the Vision API or the Lens Chrome (owner's Chrome
+    via undetected-chromedriver, no person needed); the Playwright Chrome route is for a
+    person (lens --wait N), never the agent."""
+    from ..providers.ris_lens import api_key, uc_python
+    return bool(api_key() or uc_python())
 
 
 def _ocr_available():
@@ -247,7 +248,7 @@ def _prelude_skip_reason(tool_name):
     if tool_name == "ocr" and not _ocr_available():
         return "no OCR engine installed"
     if tool_name == "lens" and not _lens_available():
-        return "no GOOGLE_VISION_API_KEY"
+        return "no GOOGLE_VISION_API_KEY and no Lens Chrome (bash setup.sh --lens-uc)"
     return None
 
 

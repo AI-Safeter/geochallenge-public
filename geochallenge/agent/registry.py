@@ -68,9 +68,9 @@ REGISTRY = (
          # verified, 0 same_place, 0 leads; the page titles (a town hit) need no match
          "ris {image} --out {out}/ris", "high"),
     Tool("lens", "lens",
-         "Google reverse image search (Vision Web Detection): Google's best-guess label, "
-         "named web entities, pages that use the same photo, geocoded recurring names. "
-         "Offered only with GOOGLE_VISION_API_KEY. Run once; `sites` reads its rows. "
+         "Google reverse image search (Vision Web Detection, or Lens in the owner's "
+         "Chrome): best-guess label or page text, named web entities, pages with the same "
+         "or similar photos, geocoded recurring names. Run once; `sites` reads its rows. "
          "Titles and entities are UNVERIFIED: they propose hypotheses, they never "
          "confirm a place.",
          "lens {image} --out {out}/lens", "high"),
@@ -245,14 +245,16 @@ PRUNED = {
 
 def brain_registry(registry=REGISTRY, vision=True):
     """The tools offered to the agent's brain: every registered one, except PRUNED ones
-    and `lens` without GOOGLE_VISION_API_KEY (keyless Google search meets a captcha; the
-    brain must never reach the interactive Chrome route). A seeing brain (``vision``) is
-    told that a crop comes back as an image."""
-    from ..providers.ris_lens import api_key
+    and `lens` with neither GOOGLE_VISION_API_KEY nor the Lens Chrome (plain keyless
+    Google search meets a captcha; check_command keeps the brain off the interactive
+    `--wait` route). A seeing brain (``vision``) is told that a crop comes back as an
+    image."""
+    from ..providers.ris_lens import api_key, uc_python
+    lens = bool(api_key() or uc_python())
     return tuple(replace(tool, purpose=tool.purpose + CROP_SEEN)
                  if vision and tool.name == "crop" else tool
                  for tool in registry
-                 if tool.name not in PRUNED and (tool.name != "lens" or api_key()))
+                 if tool.name not in PRUNED and (tool.name != "lens" or lens))
 
 
 def by_name(name, registry=REGISTRY):
@@ -301,4 +303,8 @@ def check_command(line, registry=REGISTRY):
     for token in tokens:
         if token in ("|", "&&", ";", ">", "<", "`"):
             return tokens, "shell operators are not allowed"
+    if tokens[0] == "lens" and any(len(flag) >= 3 and "--wait".startswith(flag)
+                                   for flag in (token.split("=", 1)[0] for token in tokens)):
+        return tokens, ("lens --wait opens Chrome for a person to solve a captcha; run "
+                        "`lens IMAGE --out OUT/lens` without it")
     return tokens, None

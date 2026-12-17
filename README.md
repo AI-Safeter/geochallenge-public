@@ -146,7 +146,7 @@ geochal shadow --date 2024-06-21 --time 14:00 --utc-offset 2 --bearing 0 --ratio
 | `coverage --bbox S,W,N,E` | fraction of Street View panos covered by the candidate set |
 | `plate PLATE` / `word-hint TEXT` | small plate-format / vocabulary country tables |
 | `ris IMAGE [--page PAGE] [--match]` | reverse image search: per-row titles/domains, recurring names, geocoded top names; `--match` (minutes of matcher time, so not in the agent prelude; for a landmark the titles name) downloads the top 12 similar-image rows, ranks them with the matcher, runs verify_pair on the best 4 and geocodes the page text and URL slug of same_place rows: a lead, never a confirmation |
-| `lens IMAGE --out DIR [--wait N]` | Google reverse image search: Vision API with `GOOGLE_VISION_API_KEY`; without it, `--wait N` opens Lens in your own Chrome (WSL, `setup.sh --lens-chrome`) and you solve Google's captcha in the window, else status `unavailable` (nothing sent) |
+| `lens IMAGE --out DIR [--wait N]` | Google reverse image search: Vision API with `GOOGLE_VISION_API_KEY`; without it, Lens in your own Chrome through undetected-chromedriver (WSL, `setup.sh --lens-uc`; rows plus Google's page text), or with `--wait N` Lens in your Chrome for you to solve a captcha (`setup.sh --lens-chrome`), else status `unavailable` (nothing sent) |
 | `wise IMAGE --out DIR [--top N]` | keyless visual search over ~50 M Wikimedia Commons photos (WISE, Oxford VGG demo on Wikimedia Cloud, index ~2023): similar photos, their categories, geotag clusters within 300 m, place names; unverified hints that `sites` also reads. Manual use only: it is not offered to the agent's brain (its top cluster had a median error of 2563 km on 64 street photos) |
 | `sites IMAGE --out DIR` | RIS place names -> geocode -> Commons photos -> ranked site table (verify_pair); 5-17 min, so run it when a ris/lens page title names a place |
 | `corridor IMAGE --clue "SIGN TEXT" [--kind K=V] [--country CC] --out DIR` | a sign names a place: OSM features of a kind around it (railway stops: those on the OSM lines through the sign towns first, then the rest of the area) -> Commons photos -> MegaLoc rank -> verify_pair (sign towns: GeoNames, OSM towns, one-letter slips, then Photon inside `--country`, flagged `fuzzy`) |
@@ -166,7 +166,7 @@ default and `--pretty` indents it.
 ## Agent workflow
 
 1. **read the photo**: the prelude (`exif`, `country`, `ocr`, `ris` without
-   `--match`, `lens` with a Google key) runs first, in `agent` and in
+   `--match`, `lens` with a Google key or the Lens Chrome) runs first, in `agent` and in
    `session start`; run `sites` yourself when a ris/lens page title names a place.
 2. **narrow**: `geocode-name` (a street with a house number read in the photo:
    `geocode-name "STREET NUMBER, TOWN"`), `reverse`, `wikipedia`, `commons`, `osm`,
@@ -429,7 +429,8 @@ Where it is weak:
 Use it on public places and open data only. Do not use it to locate or track private
 individuals, or on photos of people without their consent; a human should check every
 result before acting on it. Some tools call web services without an official API
-(reverse image search through a headless browser that stops at any captcha; Street
+(reverse image search through a browser that stops at any captcha, Google Lens through
+undetected-chromedriver, which hides the automation from Google's bot checks; Street
 View coverage and panorama endpoints): you carry the terms-of-service risk of the
 services you query; `country`, `pano`, `streetview`, `scan` and `solve` all ask the
 Street View endpoints. `ris`, `lens` and `wise` upload the photo (re-encoded without
@@ -468,14 +469,19 @@ export GEOCHALLENGE_OVERPASS=http://localhost:12345/api/interpreter
 ```
 
 Google results: set `GOOGLE_VISION_API_KEY` (Cloud Vision, 1000 images/month free;
-read from the environment only); the agent runs `lens` only with it. Without a key,
-Google answers automated uploads with a captcha, so `lens` sends nothing unless you
-ask: on WSL run `bash setup.sh --lens-chrome`, then
+read from the environment only). Without a key, on WSL `bash setup.sh --lens-uc` makes
+`.cache/venv_lens_win`: `lens` (and the agent prelude) then open Google Lens in your
+installed Windows Chrome through undetected-chromedriver, a visible window for ~20 s a
+photo, and read the result titles and Google's page text (its AI overview included).
+Plain automated Chrome met Google's captcha on our network; this route did not (Dec
+2026). It goes against Google's terms of service, and Google may block it at any time:
+a captcha is reported and left alone. Without either, Google answers automated uploads
+with a captcha, so `lens` sends nothing unless you ask: on WSL run
+`bash setup.sh --lens-chrome`, then
 `lens IMAGE --out OUT/lens --wait 300` opens your installed Windows Chrome with its
 own profile (`.cache/lens_profile`) and you solve the captcha in the window. With the
 same bridge, `ris` uploads to Yandex through Chrome too. Nothing in this project
-solves or evades a captcha, and every photo is re-encoded without EXIF/GPS before it
-is uploaded.
+solves a captcha, and every photo is re-encoded without EXIF/GPS before it is uploaded.
 
 ## Licence
 

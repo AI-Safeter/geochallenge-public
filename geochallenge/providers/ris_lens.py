@@ -1,5 +1,13 @@
 """Google reverse image search: Cloud Vision Web Detection (API key) or Lens in your Chrome.
 
+Three routes, first match wins:
+1. ``GOOGLE_VISION_API_KEY``: the Vision API (below).
+2. ``--wait N`` (N > 0): a person solves Google's captcha in Chrome (below).
+3. The Lens Chrome (``bash setup.sh --lens-uc``, WSL): the owner's installed Chrome
+   through undetected-chromedriver (providers/lens_uc_win.py), no person needed. Plain
+   Playwright Chrome met a captcha on this network (Dec 2026), headed or headless; this one
+   got Lens results. A captcha is still only reported, never touched.
+
 With ``GOOGLE_VISION_API_KEY`` in the environment, the official
 Vision API ``WEB_DETECTION`` feature answers: Google's best-guess label, named web
 entities, the pages that use the image (with titles) and matching/similar image URLs.
@@ -99,9 +107,63 @@ def bridge_python():
     return exe if on_wsl and os.path.exists(exe) else None
 
 
+def uc_python():
+    """The Windows Python of .cache/venv_lens_win (the Lens Chrome) under WSL, else None."""
+    import glob
+    exe = os.path.join(CACHE_ROOT, "venv_lens_win", "Scripts", "python.exe")
+    on_wsl = bool(glob.glob("/proc/sys/fs/binfmt_misc/WSLInterop*"))
+    return exe if on_wsl and os.path.exists(exe) else None
+
+
 def windows_path(path):
     return subprocess.run(["wslpath", "-w", os.path.abspath(path)], capture_output=True,
                           text=True, check=True).stdout.strip()
+
+
+def _bridge(command, label, timeout):
+    """Run a Windows-side search script; its JSON reply with a Linux page path, or an error."""
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout, cwd=PROJECT_ROOT)
+        reply = json.loads(proc.stdout) if proc.stdout.strip() else {}
+    except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
+        return {"status": "error", "engine": label, "error": str(exc)[:300]}
+    if proc.returncode != 0 or "status" not in reply:  # crashed before its JSON line
+        return {"status": "error", "engine": label,
+                "error": f"exit {proc.returncode}: {(proc.stderr or '').strip()[-300:]}"}
+    if reply.get("status") != "ok":
+        return {"engine": label, **{key: reply.get(key) for key in
+                                    ("status", "note", "error") if reply.get(key)}}
+    page = reply.get("page")
+    if page and not os.path.isabs(page):  # a Windows path (D:\\...): map it back
+        page = subprocess.run(["wslpath", "-u", page], capture_output=True, text=True,
+                              check=True).stdout.strip()
+    return {"status": "ok", "engine": label, "page": page,
+            "rows": parse_lens_links(reply.get("links") or []), "images": [],
+            "url": reply.get("url"), "text": (reply.get("text") or "")[:3000]}
+
+
+def _query_copy(image, out_dir):
+    query = os.path.join(out_dir, "lens_query.jpg")
+    with open(query, "wb") as handle:
+        handle.write(_jpeg_bytes(image))  # the copy Google sees: no EXIF/GPS
+    return query
+
+
+LENS_UC_TIMEOUT_S = 240  # Chrome start, upload, results render; Chrome closes after
+
+
+def uc_search(image, out_dir, python=None):
+    """Lens in the owner's Chrome through undetected-chromedriver (lens_uc_win.py): no
+    person, a visible window for ~20 s; a captcha is reported, never touched."""
+    python = python or uc_python()
+    command = [python, "-X", "utf8",
+               windows_path(os.path.join(PROJECT_ROOT, "geochallenge", "providers",
+                                         "lens_uc_win.py")),
+               "--image", windows_path(_query_copy(image, out_dir)),
+               "--profile", windows_path(os.path.join(CACHE_ROOT, "lens_uc_profile")),
+               "--driver-dir", windows_path(os.path.join(CACHE_ROOT, "lens_uc_driver"))]
+    return _bridge(command, "lens-uc", LENS_UC_TIMEOUT_S)
 
 
 def chrome_search(image, out_dir, wait=0, python=None, engine="google"):
@@ -111,34 +173,14 @@ def chrome_search(image, out_dir, wait=0, python=None, engine="google"):
     `wait` seconds to solve a captcha."""
     python = python or bridge_python()
     label = "lens-chrome" if engine == "google" else f"{engine}-chrome"
-    query = os.path.join(out_dir, "lens_query.jpg")
-    with open(query, "wb") as handle:
-        handle.write(_jpeg_bytes(image))  # the copy Google sees: no EXIF/GPS
     command = [python, "-X", "utf8",  # UTF-8 stdio whatever the console code page
                windows_path(os.path.join(PROJECT_ROOT, "geochallenge", "providers",
                                          "revsearch_win.py")),
-               "--engine", engine, "--image", windows_path(query), "--out", windows_path(out_dir),
+               "--engine", engine, "--image", windows_path(_query_copy(image, out_dir)),
+               "--out", windows_path(out_dir),
                "--profile", windows_path(os.path.join(CACHE_ROOT, "lens_profile")),
                "--wait", str(int(wait))]
-    try:
-        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=wait + 240, cwd=PROJECT_ROOT)
-        reply = json.loads(proc.stdout) if proc.stdout.strip() else {}
-    except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
-        return {"status": "error", "engine": label, "error": str(exc)[:300]}
-    if proc.returncode != 0 or "status" not in reply:  # crashed before its JSON line
-        return {"status": "error", "engine": label,
-                "error": f"exit {proc.returncode}: {(proc.stderr or '').strip()[-300:]}"}
-    if reply.get("status") != "ok":
-        return {"engine": label, **{key: reply.get(key) for key in
-                                                 ("status", "note", "error") if reply.get(key)}}
-    page = reply.get("page")
-    if page and not os.path.isabs(page):  # a Windows path (D:\...): map it back
-        page = subprocess.run(["wslpath", "-u", page], capture_output=True, text=True,
-                              check=True).stdout.strip()
-    return {"status": "ok", "engine": label, "page": page,
-            "rows": parse_lens_links(reply.get("links") or []), "images": [],
-            "url": reply.get("url"), "text": (reply.get("text") or "")[:3000]}
+    return _bridge(command, label, wait + 240)
 
 
 def vision_search(image, key, timeout=60):
@@ -166,16 +208,30 @@ def vision_search(image, key, timeout=60):
     return {"status": "ok", "engine": "vision", "rows": rows, "images": images}
 
 
+GOOGLE_GOTO = "/goto?url="  # Lens wraps every result link (Dec 2026): google.com/goto?url=
+
+
 def parse_lens_links(links):
-    """Rows from (href, text) pairs of a Lens results page: external links only."""
-    rows, seen = [], set()
+    """Rows from (href, text) pairs of a Lens results page: external links and Google's
+    wrapped result links (google.com/goto?url=...), one row per target with its longest
+    text (a tile carries its site name alone and with the page title)."""
+    rows, by_href = [], {}
     for href, text in links:
-        host = urllib.parse.urlparse(href or "").netloc.lower()
-        if not host or "google." in host or "gstatic." in host or href in seen:
+        parsed = urllib.parse.urlparse(href or "")
+        host = parsed.netloc.lower()
+        wrapped = "google." in host and GOOGLE_GOTO in (parsed.path + "?" + parsed.query)
+        if not host or (("google." in host or "gstatic." in host) and not wrapped):
             continue
-        seen.add(href)
         title = " ".join((text or "").split())[:200] or None
-        rows.append({"title": title, "description": None, "url": href, "kind": "page"})
+        if href in by_href:
+            row = by_href[href]
+            if title and len(title) > len(row["title"] or ""):
+                row["title"] = title
+            continue
+        if wrapped and not title:
+            continue  # a bare wrapped link says nothing about the place
+        by_href[href] = {"title": title, "description": None, "url": href, "kind": "page"}
+        rows.append(by_href[href])
     return rows
 
 
@@ -184,26 +240,31 @@ def unavailable(image, out_dir, bridge):
     again = f"geochal lens {shlex.quote(image)} --out {shlex.quote(out_dir)} --wait 300"
     return {"status": "unavailable",
             "note": "no GOOGLE_VISION_API_KEY, nothing sent to Google: set it (Cloud Vision "
-                    "Web Detection), or " + ("" if bridge else "on WSL run `bash setup.sh "
-                                             "--lens-chrome`, then ")
+                    "Web Detection), or on WSL run `bash setup.sh --lens-uc` (Lens in your "
+                    "Chrome, no captcha so far), or " + ("" if bridge else "run `bash "
+                                                        "setup.sh --lens-chrome`, then ")
                     + f"run `{again}` and solve Google's captcha in the Chrome window"}
 
 
 def search(image, out_dir, key=None, wait=0):
     """Google reverse image search of ``image``; writes OUT/lens.json and returns it.
 
-    Cloud Vision with a key. Without one, the owner's Chrome only when a person asked for
-    it (``wait`` > 0, WSL + .cache/venv_win); otherwise status unavailable at once, with no
-    browser, no upload and no file written (an earlier lens.json stays)."""
+    Cloud Vision with a key. Without one, the Playwright Chrome when a person asked for it
+    (``wait`` > 0, WSL + .cache/venv_win), else the Lens Chrome (.cache/venv_lens_win);
+    with neither, status unavailable at once, with no browser, no upload and no file
+    written (an earlier lens.json stays)."""
     key = key if key is not None else api_key()
     bridge = None if key else bridge_python()
-    if not key and not (wait > 0 and bridge):
+    lens_chrome = None if key or (wait > 0 and bridge) else uc_python()
+    if not key and not (wait > 0 and bridge) and not lens_chrome:
         return unavailable(image, out_dir, bridge)
     os.makedirs(out_dir, exist_ok=True)
     if key:
         result = vision_search(image, key)
-    else:
+    elif wait > 0 and bridge:
         result = chrome_search(image, out_dir, wait=wait, python=bridge)
+    else:
+        result = uc_search(image, out_dir, python=lens_chrome)
     from ..util import file_digest, write_json_atomic
     try:
         result = {**result, "image_sha1": file_digest(image)}  # sites skips other photos'

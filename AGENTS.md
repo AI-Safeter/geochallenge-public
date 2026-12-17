@@ -12,8 +12,8 @@ attachment (`--text-only`) every fact comes from a tool output.
 ## House rules
 
 1. Start from the prelude (already run): `exif`, `ocr` (skipped without an
-   OCR engine), `ris`, `lens` (Google; skipped without an API key, never retry
-   it) and `country`; run `sites` yourself when a page title names a place.
+   OCR engine), `ris`, `lens` (Google; skipped without an API key or the Lens
+   Chrome, never retry it) and `country`; run `sites` yourself when a page title names a place.
    `ris --match` (not in the prelude) matches the rows: same_place rows are
    leads; geocode their slug text, then look for rivals. Read the TIME line: a
    slow tool is refused when less than its cost + 60 s is left.

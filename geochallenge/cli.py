@@ -1099,8 +1099,10 @@ def cmd_lens(args):
                       for row in rows if row.get("kind") == "page" and row.get("url")][:30],
             "images": (result.get("images") or [])[:20],
             "name_frequencies": names, "candidate_places": places,
-            "attribution_note": "page titles and entities are unverified attribution: they "
-                                "propose hypotheses, they never confirm a place"}, None
+            **({"page_text": result["text"][:2000]} if result.get("text") else {}),
+            "attribution_note": "page titles, entities and page text (Google's AI overview "
+                                "included) are unverified attribution: they propose "
+                                "hypotheses, they never confirm a place"}, None
 
 
 def cmd_wise(args):
@@ -1703,9 +1705,11 @@ def build_parser():
     p.add_argument("--backend", choices=["auto", "roma", "romav2", "loftr", "sift"], default="auto")
     p.set_defaults(func=cmd_ris)
 
-    p = sub.add_parser("lens", parents=[common],
+    # no abbreviations: `--wai 300` would reach the person route past check_command
+    p = sub.add_parser("lens", parents=[common], allow_abbrev=False,
                        help="Google reverse image search (Vision Web Detection with "
-                            "GOOGLE_VISION_API_KEY; without it only interactively, --wait N)")
+                            "GOOGLE_VISION_API_KEY; without it Lens in your own Chrome, "
+                            "setup.sh --lens-uc, or interactively with --wait N)")
     p.add_argument("image")
     p.add_argument("--out", help="output directory (default: .cache/scratch/lens/<image>)")
     p.add_argument("--no-geocode", action="store_true",
@@ -1713,7 +1717,8 @@ def build_parser():
     p.add_argument("--wait", type=int, default=0,
                    help="without GOOGLE_VISION_API_KEY: N > 0 opens Lens in your own Chrome "
                         "(WSL, setup.sh --lens-chrome) and gives you N seconds to solve "
-                        "Google's captcha; 0 (default) sends nothing and reports status "
+                        "Google's captcha; 0 (default) uses the Lens Chrome (setup.sh "
+                        "--lens-uc) when made, else sends nothing and reports status "
                         "unavailable. Ignored with the key")
     p.set_defaults(func=cmd_lens)
 
@@ -1843,7 +1848,7 @@ def build_parser():
                         "is left, and the last 60 s are kept for the final answer")
     p.add_argument("--prelude", default=",".join(PRELUDE_TOOLS),
                    help="comma-separated tools run before the first decision (lens is "
-                        "skipped without GOOGLE_VISION_API_KEY, ocr without an OCR engine); "
+                        "skipped without GOOGLE_VISION_API_KEY or the Lens Chrome, ocr without an OCR engine); "
                         "TOOL:auto runs only when it can add something (sites:auto: when "
                         "ris/lens left it a place to test), a bare tool always runs")
     p.set_defaults(func=cmd_agent)

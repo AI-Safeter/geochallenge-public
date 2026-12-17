@@ -4,7 +4,9 @@
 #   bash setup.sh                 # main env + tests (no GPU needed, ~6 GB download for torch)
 #   bash setup.sh --all           # all four environments
 #   bash setup.sh --all --models  # also pre-download model weights (~12 GB)
-#   bash setup.sh --lens-chrome   # WSL only: Google Lens in your installed Windows Chrome
+#   bash setup.sh --lens-uc       # WSL only: Google Lens in your installed Windows Chrome,
+#                                 # no API key and no person needed (undetected-chromedriver)
+#   bash setup.sh --lens-chrome   # WSL only: the same Chrome for a person to solve a captcha
 #   GEOCHAL_VENV_HOME=~/geochallenge-venvs bash setup.sh --all
 #                                 # WSL, checkout on a Windows drive (/mnt/c, /mnt/d): the venvs go
 #                                 # on the Linux disk, linked from .cache (model loads ~10x faster)
@@ -39,9 +41,15 @@ export TMPDIR="$ROOT/.cache/tmp"
 export OMP_NUM_THREADS="$THREADS" MKL_NUM_THREADS="$THREADS"
 mkdir -p .cache/tmp .cache/xdg
 
-WANT_ALL=0; WANT_MODELS=0; WANT_LENS_CHROME=0
+WANT_ALL=0; WANT_MODELS=0; WANT_LENS_CHROME=0; WANT_LENS_UC=0
 for a in "$@"; do case "$a" in --all) WANT_ALL=1;; --models) WANT_MODELS=1;;
-  --lens-chrome) WANT_LENS_CHROME=1;; esac; done
+  --lens-chrome) WANT_LENS_CHROME=1;; --lens-uc) WANT_LENS_UC=1;; esac; done
+
+windows_python() {  # a real Windows python.exe as a WSL path (the Store stub does not count)
+  local found="${WINDOWS_PYTHON:-$( (cd "$ROOT" && cmd.exe /c "where python") 2>/dev/null | tr -d '\r' | grep -iv WindowsApps | head -1 || true)}"
+  [ -n "$found" ] || return 1
+  case "$found" in /*) echo "$found";; *) wslpath -u "$found";; esac
+}
 
 make_env() {  # name requirements-file
   local dir=".cache/$1" req="setup/$2"
@@ -135,13 +143,26 @@ if [ "$WANT_LENS_CHROME" = 1 ]; then
   elif [ -x "$WINVENV" ] && "$WINVENV" -c "import playwright" 2>/dev/null; then
     echo "[skip] venv_win"
   else
-    WINPY="${WINDOWS_PYTHON:-$( (cd "$ROOT" && cmd.exe /c "where python") 2>/dev/null | tr -d '\r' | grep -iv WindowsApps | head -1 || true)}"
-    [ -n "$WINPY" ] || { echo "[lens-chrome] no Windows python.exe found (the Store stub does not count); set WINDOWS_PYTHON" >&2; exit 1; }
-    case "$WINPY" in /*) ;; *) WINPY="$(wslpath -u "$WINPY")";; esac
+    WINPY="$(windows_python)" || { echo "[lens-chrome] no Windows python.exe found (the Store stub does not count); set WINDOWS_PYTHON" >&2; exit 1; }
     # run python.exe directly: cmd.exe cannot parse the quotes WSL passes through
     [ -x "$WINVENV" ] || "$WINPY" -m venv "$(wslpath -w "$ROOT/.cache")\\venv_win"
     "$WINVENV" -m pip install --disable-pip-version-check -q playwright
     echo "[lens-chrome] ready. Solve Google's captcha once:  geochal lens IMAGE --wait 300"
+  fi
+fi
+
+if [ "$WANT_LENS_UC" = 1 ]; then
+  # Windows Python + undetected-chromedriver inside .cache/venv_lens_win; it drives the
+  # installed Chrome and keeps its chromedriver in .cache/lens_uc_driver. `lens` (and the
+  # agent prelude) then use it without an API key. See geochallenge/providers/lens_uc_win.py.
+  LENSVENV=.cache/venv_lens_win/Scripts/python.exe
+  if ! ls /proc/sys/fs/binfmt_misc/WSLInterop* >/dev/null 2>&1; then
+    echo "[lens-uc] skipped: needs WSL with Windows interop" >&2
+  else
+    WINPY="$(windows_python)" || { echo "[lens-uc] no Windows python.exe found (the Store stub does not count); set WINDOWS_PYTHON" >&2; exit 1; }
+    [ -x "$LENSVENV" ] || "$WINPY" -m venv "$(wslpath -w "$ROOT/.cache")\\venv_lens_win"
+    "$LENSVENV" -m pip install --disable-pip-version-check -q -r "$(wslpath -w "$ROOT/setup/requirements-lens-win.txt")"
+    echo "[lens-uc] ready: geochal lens IMAGE  (Chrome opens a window for ~20 s a search)"
   fi
 fi
 
