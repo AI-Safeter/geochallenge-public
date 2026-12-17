@@ -17,13 +17,43 @@ GENERIC = {
     "google", "maps", "map", "haritalar", "yandex", "search", "view", "stock",
     "gallery", "panoramic", "panorama", "attraction", "travel", "guide", "full",
     "show", "more", "similar", "album", "song", "project",
+    # capitalised in result titles, never a place on their own (dev photos, Dec 2026:
+    # "Roads", "Highway", "State" and "World" were geocoded as places)
+    "road", "roads", "street", "streets", "highway", "highways", "route", "routes",
+    "way", "drive", "driving", "world", "state", "land", "hd", "video", "videos", "blog",
+    "review", "reviews", "updated", "official", "tour", "wiki", "home", "news",
+    "footage", "timelapse",
 }
+# Sites and brands whose names lead or end result titles (a Lens tile reads
+# "<site> <page title>"); a word here, or a domain like trip.com, ends a name run.
+# Not here: brands that are also place words (Amazon River, Getty Center).
+SITE_NAMES = {
+    "instagram", "facebook", "youtube", "tiktok", "pinterest", "flickr", "twitter",
+    "reddit", "linkedin", "tumblr", "quora", "naver", "weibo", "bilibili", "vk",
+    "snapchat", "blogspot", "blogger", "wordpress", "tripadvisor", "expedia", "airbnb",
+    "abritel", "vrbo", "agoda", "trivago", "skyscanner", "getyourguide", "viator",
+    "klook", "justdial", "hostelworld", "holidaycheck", "shutterstock", "alamy",
+    "dreamstime", "istock", "istockphoto", "unsplash", "pexels", "pixabay", "freepik",
+    "depositphotos", "vecteezy", "magnific", "gopro", "zillow", "wikiloc", "komoot",
+    "alltrails", "fandom", "ankiweb", "ebay", "etsy", "aliexpress", "mapillary",
+    "kartaview", "geoguessr", "plonkit", "doopedia", "aaroads", "vimeo", "dailymotion",
+    "google", "yandex", "wikimedia", "wikipedia", "wikivoyage",
+}
+DOMAIN = re.compile(r"^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|net|org|info|io|co|travel|"
+                    r"[a-z]{2})$", re.I)
+# First words of names ("San Telvaro", "Mount X"): alone they name nothing
+PREFIX_ONLY = {"san", "santa", "santo", "saint", "st", "ste", "sao", "são", "mount", "mt",
+               "port", "fort", "lake", "cape", "bay", "north", "south", "east",
+               "west", "upper", "lower", "great", "little", "el", "al", "la", "le", "las",
+               "los", "ben", "glen"}
 CONNECTORS = {"of", "the", "and", "in", "on", "at", "de", "del", "la", "le",
               "los", "las", "el", "da", "do", "van", "von", "zu"}
 # common nouns that describe a *kind* of place, not a place
 TYPE_WORDS = {"broch", "cairn", "dun", "fort", "castle", "ruins", "ruin",
               "barrow", "tower", "house", "church", "beach", "mountain", "lake",
-              "river", "island"}
+              "river", "island", "desert", "forest", "valley", "village", "town",
+              "city", "tree", "trees", "palm", "palms", "field", "fields", "farm",
+              "building", "bridge"}
 MAX_WORDS = 4
 # Country/region names and generic words: a place name must be more specific
 # than these to outrank them, so they are down-weighted.
@@ -57,12 +87,23 @@ def strip_title(title):
     return EXTENSION.sub("", text).strip()
 
 
+def _breaks(word):
+    """A site/brand name or a domain: never part of a place name."""
+    bare = word.strip(".'’")
+    return bare.lower() in SITE_NAMES or bool(DOMAIN.match(bare))
+
+
 def _runs(title):
-    """Runs of capitalised words (lower-case connectors allowed inside)."""
+    """Runs of capitalised words (lower-case connectors allowed inside); a site name or
+    domain ends the run."""
     words = WORD.findall(strip_title(title))
     runs, current = [], []
     for word in words:
-        if word[:1].isupper():
+        if _breaks(word):
+            if current:
+                runs.append(current)
+            current = []
+        elif word[:1].isupper():
             current.append(word)
         elif current and word.lower() in CONNECTORS:
             current.append(word)
@@ -113,8 +154,10 @@ def proper_names(texts, top=15):
                     display.setdefault(key, " ".join(words))
     scored = []
     for key, count in counts.items():
-        if len(key) == 1 and key[0] in TYPE_WORDS:
-            continue  # a kind of place, not a name
+        if len(key) == 1 and (key[0] in TYPE_WORDS or key[0] in PREFIX_ONLY):
+            continue  # a kind of place, or the first word of a longer name
+        if all(len(word) < 2 for word in key):
+            continue  # letters ("K", "K K")
         weight = count
         if any(word in COMMON_NAMES for word in key):
             weight *= COMMON_PENALTY

@@ -1057,6 +1057,9 @@ def cmd_triage(args):
             "disclaimer": "heuristic aggregation only: confirm with imagery"}, None
 
 
+POINT_BONUS = 1.5  # a name geocoded to a specific feature counts this much more
+
+
 def _names_and_places(texts, no_geocode=False, top=15, geocode_top=5):
     """Recurring proper names in result titles, the top ones geocoded (unverified)."""
     from .names import proper_names
@@ -1070,9 +1073,12 @@ def _names_and_places(texts, no_geocode=False, top=15, geocode_top=5):
             places.append({**entry, "lat": best.get("lat"), "lon": best.get("lon"),
                            "label": best.get("label"), "source": best.get("source"),
                            "point_feature": is_point_feature(best)})
-        # a name that geocodes to a point feature beats an admin boundary
-        places.sort(key=lambda row: (not row.get("point_feature"),
-                                     -(row.get("score") or 0)))
+        # a name that geocodes to a point feature beats an admin boundary named about as
+        # often, never one named far more often: a user photo's pages put a site's
+        # office (a point) above the town named twice as often
+        # a name with no geocode hit is no place: last
+        places.sort(key=lambda row: (row.get("lat") is None, -(row.get("score") or 0)
+                                     * (POINT_BONUS if row.get("point_feature") else 1.0)))
     return names, places
 
 
