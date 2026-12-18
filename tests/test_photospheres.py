@@ -17,6 +17,28 @@ REPLY = [[0], [[1], [10, "CIHMfortville"],
 NOISE = FRAC50_NEGATIVE_MAX / 2
 
 
+def reply_at(name, lat, lon):
+    """A SingleImageSearch reply naming user photosphere ``name`` at lat, lon."""
+    return [[0], [[1], [10, name], [None, None, [1024, 2048], [[[[512, 1024]], [[1024, 2048]]]]],
+                  None, None, [[[1], [[None, None, lat, lon]]]]]]
+
+
+def world(spheres):
+    """A fake SingleImageSearch: the sphere nearest the asked point within 120 m."""
+    import math
+
+    def post(body):
+        lat, lon = body[1][0][2], body[1][0][3]
+        metres = {name: math.hypot((s_lat - lat) * 111320,
+                                   (s_lon - lon) * 111320 * math.cos(math.radians(lat)))
+                  for name, (s_lat, s_lon) in spheres.items()}
+        name = min(metres, key=metres.get)
+        if metres[name] > 120:
+            return [[5, "generic", "Search returned no images."]]
+        return reply_at(name, *spheres[name])
+    return post
+
+
 def sphere(name, lat, views=1):
     return {"id": name, "lat": lat, "lon": 2.0, "date": "2022-3",
             "views": [{"file": f"/v/{name}_{k}.jpg"} for k in range(views)]}
@@ -39,16 +61,71 @@ class TestFind(unittest.TestCase):
         with mock.patch.object(photospheres, "cache_dir", lambda *parts: folder), \
                 mock.patch.object(photospheres, "_post", side_effect=OSError("HTTP 429")) as post:
             rows, failed = photospheres.find(1.0, 2.0, radius_m=500)
-        # 5 lookups sent; the 32 never sent have no answer either
-        self.assertEqual((rows, failed, post.call_count), ([], 37, 5))
+        # 5 lookups sent; the ones never sent have no answer either
+        grid = photospheres.grid(500, 150)
+        self.assertEqual((rows, failed, post.call_count), ([], len(grid), 5))
+
+    def test_a_sphere_beside_the_lead_is_found_behind_a_nearer_one(self):
+        # one nearest sphere a lookup: on a 150 m grid the street sphere at the lead hides
+        # a rooftop one 40 m away (a city-centre photo, 2026-12-18: searched from its
+        # building, the 150 m grid missed both matching spheres, the inner ring found both)
+        folder = tempfile.mkdtemp()
+        spheres = {"street": (1.0, 2.0), "roof": (1.0, 2.0 + 40 / 111300),
+                   "east": (1.0, 2.0 + 150 / 111300)}
+        with mock.patch.object(photospheres, "cache_dir", lambda *parts: folder), \
+                mock.patch.object(photospheres, "_post", side_effect=world(spheres)):
+            rows, failed = photospheres.find(1.0, 2.0, radius_m=150, spacing_m=150)
+        self.assertEqual(([row["id"] for row in rows], failed), (["street", "roof", "east"], 0))
+
+    def test_scattered_failures_are_counted_and_the_scan_goes_on(self):
+        folder = tempfile.mkdtemp()
+        calls = {"n": 0}
+
+        def post(_body):
+            calls["n"] += 1
+            if calls["n"] % 2 == 0:
+                raise OSError("timeout")
+            return REPLY
+        with mock.patch.object(photospheres, "cache_dir", lambda *parts: folder), \
+                mock.patch.object(photospheres, "_post", side_effect=post):
+            rows, failed = photospheres.find(1.0, 2.0, radius_m=150, spacing_m=150)
+        lookups = len(photospheres.grid(150, 150))
+        self.assertEqual((len(rows), failed, calls["n"]), (1, lookups // 2, lookups))
+
+    def test_spheres_are_ranked_by_metres_not_degrees(self):
+        # at 60 degrees north a degree of longitude is half as long as one of latitude
+        folder = tempfile.mkdtemp()
+        spheres = {"north": (60.0 + 100 / 111320, 10.0), "east": (60.0, 10.0 + 90 / 55660)}
+        with mock.patch.object(photospheres, "cache_dir", lambda *parts: folder), \
+                mock.patch.object(photospheres, "_post", side_effect=world(spheres)):
+            rows, _failed = photospheres.find(60.0, 10.0, radius_m=150, spacing_m=150)
+        self.assertEqual([row["id"] for row in rows], ["east", "north"])
+
+    def test_spheres_beside_the_lead_leave_half_the_checks_to_farther_ones(self):
+        # the inner ring finds dozens within 100 m in a city centre: nearest first alone,
+        # a 500 m search checked nothing beyond ~150 m
+        per_m = 1 / 111320
+        inner = [{"id": f"in{n}", "lat": 1.0 + 2 * n * per_m, "lon": 2.0} for n in range(35)]
+        outer = [{"id": f"out{n}", "lat": 1.0 - (120 + 10 * n) * per_m, "lon": 2.0}
+                 for n in range(35)]
+        ids = [row["id"] for row in photospheres.nearest(outer + inner, 1.0, 2.0)]
+        half = photospheres.SPHERES_MAX // 2
+        self.assertEqual(ids, [f"in{n}" for n in range(half)]
+                         + [f"out{n}" for n in range(photospheres.SPHERES_MAX - half)])
 
     def test_a_partial_search_still_lists_its_spheres_for_verify(self):
         folder = tempfile.mkdtemp()
+        answers = iter([REPLY])
+
+        def post(_body):
+            try:
+                return next(answers)
+            except StopIteration:
+                raise OSError("timeout") from None
         with mock.patch.object(photospheres, "cache_dir", lambda *parts: folder):
-            with mock.patch.object(photospheres, "_post",
-                                   side_effect=[REPLY] + [OSError("timeout")] * 4):
+            with mock.patch.object(photospheres, "_post", side_effect=post):
                 rows, failed = photospheres.find(1.0, 2.0, radius_m=150, spacing_m=150)
-            self.assertEqual((len(rows), failed), (1, 4))
+            self.assertEqual((len(rows), failed), (1, len(photospheres.grid(150, 150)) - 1))
             self.assertEqual(photospheres.cached_pano("CIHMfortville")["lat"], 1.0)
 
 
@@ -120,7 +197,7 @@ class TestCommand(unittest.TestCase):
     def run_command(self, image, broken=(), unreadable=()):
         from geochallenge import cli
         panos = [{"id": f"P{n}", "lat": 1.0 + n / 10000, "lon": 2.0, "date": None,
-                  "heading": None, "size": [2048, 1024]} for n in range(40)]
+                  "heading": None, "size": [2048, 1024]} for n in range(50)]
         seen = {}
 
         def download(pano):
@@ -155,12 +232,14 @@ class TestCommand(unittest.TestCase):
     def test_with_the_photo_the_nearest_spheres_are_checked_and_the_answer_is_compact(self):
         result, seen, find = self.run_command("q.jpg", broken=("P1",), unreadable=("P2",))
         self.assertEqual(find.call_args.kwargs["radius_m"], photospheres.RADIUS_MAX_M)
-        self.assertEqual(seen["ids"], ["P0"] + [f"P{n}" for n in range(3, 30)])
+        self.assertEqual(seen["ids"],
+                         ["P0"] + [f"P{n}" for n in range(3, photospheres.SPHERES_MAX)])
         self.assertEqual(result["leads"], [{"id": "P0", "lat": 1.0, "lon": 2.0}])
         self.assertNotIn("rows", result)  # the table lists them: the brain reads less
         self.assertNotIn('"views"', json.dumps(result))
         errors = " ".join(result["errors"])
         self.assertIn("2 sphere lookups got no answer", result["table"].splitlines()[0])
+        self.assertIn("38 checked, out to 434 m", result["table"].splitlines()[0])
         self.assertIn("P1", errors)
         self.assertIn("P2", errors)
         self.assertFalse(os.path.exists(f"{self.out}/P2.jpg"))  # a broken file is not reused
@@ -175,7 +254,7 @@ class TestCommand(unittest.TestCase):
 
     def test_without_the_photo_the_nearest_spheres_are_listed_within_the_cap(self):
         result, seen, find = self.run_command(None)
-        self.assertEqual((result["count"], seen), (40, {}))
+        self.assertEqual((result["count"], seen), (50, {}))
         self.assertEqual(find.call_args.kwargs["radius_m"], photospheres.RADIUS_MAX_M)
         self.assertEqual(len(result["panos"]), photospheres.SPHERES_MAX)
 

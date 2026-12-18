@@ -59,7 +59,8 @@ RETIRED_TOOLS = ("prior",)
 # shown on the TIME line; a tool is refused when less than its usual cost (TOOL_USUAL_COST_S)
 # + TIME_MARGIN_S is left
 # sites measured 2026-12-11 over 7 runs: 313-1215 s, most 880-1005 s
-# photospheres measured 2026-12-17: 26 spheres within 500 m in ~3.5 min
+# photospheres measured 2026-12-17: 26 spheres within 500 m in ~3.5 min; 2026-12-18 with
+# the inner ring: 85 lookups, 45 spheres, 40 checked in 172 s
 TOOL_COST_S = {"solve": (600, 600), "corridor": (600, 1200), "sites": (300, 1000),
                "photospheres": (120, 300)}
 TOOL_USUAL_COST_S = {"solve": 600, "corridor": 600, "sites": 900, "photospheres": 240}
@@ -79,7 +80,7 @@ PARTIAL_CORRIDOR_HINT = ("rerun the same corridor command with a new --out (e.g.
 RULES = """You are the reasoning brain of a geolocation agent. You CANNOT see images: every fact must come from a tool output. The tools do the looking.
 
 HOUSE RULES (AGENTS.md says the same)
-1. The prelude already ran exif, ocr (skipped without an OCR engine), ris, lens (Google; skipped without an API key, never retry it) and country (and sites when the prelude list names it; PRELUDE SKIPPED says why not): read those results first; run sites yourself if a page title names a place.
+1. The prelude already ran exif, ocr (skipped without an OCR engine), ris, lens (Google; skipped without an API key, never retry it; its lower_half, when present, searched the photo's foreground, which can name where the camera stood when the whole photo names a famous skyline: geocode-name a place its titles name) and country (and sites when the prelude list names it; PRELUDE SKIPPED says why not): read those results first; run sites yourself if a page title names a place.
 2. Keep at most 3 hypotheses, each naming the tool result behind it (e.g. "corridor: Lindenau halt 3/4, partial" or "country: Peru 0.41").
 3. country (StreetCLIP) is a region hint, never a location.
 4. Prefer the cheapest test that can kill a hypothesis.

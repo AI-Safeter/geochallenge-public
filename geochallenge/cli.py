@@ -1082,6 +1082,35 @@ def _names_and_places(texts, no_geocode=False, top=15, geocode_top=5):
     return names, places
 
 
+def _lens_lower_half(image, out):
+    """Lens on the photo's lower half, compact: the whole photo finds what is famous in it
+    (a skyline seen from many places), the foreground (roofs, shopfronts, signs) is where
+    the camera stood. A rooftop photo (2026-12-18): the whole photo led the brain to a
+    rooftop 870 m off; the lower half's titles named the block 165 m from the spot. Its
+    single words geocode badly (a village abroad, another continent): no places, the
+    brain geocodes a title's place itself."""
+    from PIL import Image, ImageOps
+    from .providers.ris_lens import search
+    folder = os.path.join(out, "lower_half")
+    crop = os.path.join(folder, "lower_half.jpg")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with Image.open(image) as photo:
+            photo = ImageOps.exif_transpose(photo).convert("RGB")
+            photo.crop((0, photo.height // 2, photo.width, photo.height)).save(crop, quality=95)
+        found = search(crop, folder)
+    except Exception as exc:  # the photo's own results stand without it
+        return {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:200]}
+    if found.get("status") != "ok":  # a captcha page explains itself in its note
+        return {"status": found.get("status"),
+                "error": str(found.get("error") or found.get("note") or "")[:200]}
+    titles = [row["title"] for row in found.get("rows") or []  # pages: Vision lists its
+              if row.get("title") and row.get("kind") in ("page", "best_guess")]  # labels too
+    names, _places = _names_and_places(titles, True)
+    return {"names": [name["name"] for name in names[:5]],
+            "titles": [title[:70] for title in titles[:6]]}
+
+
 def cmd_lens(args):
     from urllib.parse import urlparse
     from .providers.ris_lens import search
@@ -1096,6 +1125,8 @@ def cmd_lens(args):
     # entity and best-guess labels are Google's own names for the scene: weight them in
     texts = [row["title"] for row in rows if row.get("title")]
     names, places = _names_and_places(texts, args.no_geocode)
+    lower = ({"status": "skipped", "note": "the person route solves one page per search"}
+             if result.get("engine") == "lens-chrome" else _lens_lower_half(args.image, out))
     return {"status": "ok", "engine": result.get("engine"), "json": result.get("json"),
             "best_guess": [row["title"] for row in rows if row.get("kind") == "best_guess"],
             "entities": [{"name": row["title"], "score": row.get("score")}
@@ -1105,6 +1136,7 @@ def cmd_lens(args):
                       for row in rows if row.get("kind") == "page" and row.get("url")][:30],
             "images": (result.get("images") or [])[:20],
             "name_frequencies": names, "candidate_places": places,
+            "lower_half": lower,  # after the photo's places: a print cut drops it first
             **({"page_text": result["text"][:2000]} if result.get("text") else {}),
             "attribution_note": "page titles, entities and page text (Google's AI overview "
                                 "included) are unverified attribution: they propose "
@@ -1242,7 +1274,7 @@ def cmd_photospheres(args):
                if failed else "")
     errors = [missing] if missing else []
     rows = []
-    for pano in panos[:photospheres.SPHERES_MAX]:
+    for pano in photospheres.nearest(panos, args.lat, args.lon):
         entry = {key: pano.get(key) for key in ("id", "lat", "lon", "date", "heading", "size")}
         if args.out or image:
             path = None
@@ -1262,7 +1294,9 @@ def cmd_photospheres(args):
         return {**result, "panos": rows, "errors": errors}, None
     checked = photospheres.check(image, rows)
     passed = len(checked["leads"])
-    lines = [f"photospheres: {len(panos)} within {radius:g} m, {len(rows)} checked, {passed} "
+    reach = max((photospheres.metres(row, args.lat, args.lon) for row in rows), default=0)
+    lines = [f"photospheres: {len(panos)} within {radius:g} m, {len(rows)} checked, out to "
+             f"{reach:.0f} m, {passed} "
              "passed verify_pair (a pass is a LEAD at that sphere: one photo, rivals unscored)"
              + (f"; {missing}" if missing else "")]
     for row in checked["rows"][:5]:

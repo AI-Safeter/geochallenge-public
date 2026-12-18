@@ -72,7 +72,10 @@ REGISTRY = (
     Tool("lens", "lens",
          "Google reverse image search (Vision Web Detection, or Lens in the owner's "
          "Chrome): best-guess label or page text, named web entities, pages with the same "
-         "or similar photos, geocoded recurring names. Run once; `sites` reads its rows. "
+         "or similar photos, geocoded recurring names; `lower_half` is the same search on "
+         "the photo's foreground (roofs, shopfronts, signs), which can name where the camera "
+         "stood when the whole photo names a famous skyline (geocode-name a place its "
+         "titles name). Run once; `sites` reads its rows. "
          "Titles and entities are UNVERIFIED: they propose hypotheses, they never "
          "confirm a place.",
          "lens {image} --out {out}/lens", "high"),
@@ -204,9 +207,13 @@ REGISTRY = (
     Tool("photospheres", "photospheres",
          "Google Maps user photospheres (360-degree photos people uploaded, often where no "
          "Street View car goes: ramparts, viewpoints, squares, trails) within --radius-m "
-         "(at most 1000) of a landmark or town lead: the nearest 30 are ranked against "
-         "the photo and the best 3 verified (~2-4 min). A pass is a LEAD at that sphere "
-         "(one photo, rivals unscored).",
+         "(at most 1000) of a lead: the nearest 40 are ranked against the photo and the "
+         "best 3 verified (~2-5 min). A pass is a LEAD at that sphere (one photo, rivals "
+         "unscored). A photo taken from a rooftop, rampart or viewpoint is invisible to "
+         "Street View (solve, scan): centre this on where the camera may have stood (the "
+         "building, rooftop bar or rampart a name points to), not on the landmark in view; "
+         "spheres within 100 m are searched closely (at most half the checks), farther "
+         "ones sparsely; the table says how far out the checked ones reach.",
          "photospheres {image} --lat LAT --lon LON --radius-m 500 --out {out}/ps", "high"),
     Tool("scan", "scan",
          "Rank candidate tiles before a solve: each --cell LAT,LON (copy them from "

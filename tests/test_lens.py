@@ -96,20 +96,22 @@ class TestVision(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             image = self._image(tmp)
             out = os.path.join(tmp, "lens")
-            response = mock.MagicMock()
-            response.__enter__.return_value = io.StringIO(json.dumps(REPLY))
+            def response(*_args, **_kw):
+                reply = mock.MagicMock()
+                reply.__enter__.return_value = io.StringIO(json.dumps(REPLY))
+                return reply
             args = cli.build_parser().parse_args(["lens", image, "--out", out, "--no-geocode"])
             with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": "SECRETKEY"}), \
                     mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"), \
                     mock.patch.object(ris_lens.subprocess, "run") as run, \
                     mock.patch.object(ris_lens.urllib.request, "urlopen",
-                                      return_value=response) as urlopen:
+                                      side_effect=response) as urlopen:
                 result, _ = cli.cmd_lens(args)
             with open(os.path.join(out, "lens.json"), encoding="utf-8") as handle:
                 saved = handle.read()
         self.assertEqual((result["status"], result["engine"]), ("ok", "vision"))
         self.assertEqual(result["best_guess"], ["bzučivá zastávka"])
-        urlopen.assert_called_once()
+        self.assertEqual(urlopen.call_count, 2)  # the photo, then its lower half
         run.assert_not_called()  # no Chrome bridge
         self.assertIn('"engine": "vision"', saved)
         self.assertNotIn("SECRETKEY", saved + json.dumps(result, ensure_ascii=False))
@@ -181,6 +183,68 @@ class TestKeylessRoute(unittest.TestCase):
         self.assertEqual(result["status"], "unavailable")
         chrome.assert_not_called()
         run.assert_not_called()
+
+
+class TestLowerHalf(unittest.TestCase):
+    # a rooftop photo (2026-12-18): the whole photo found the famous hill in the background,
+    # seen from many places; its lower half (the foreground roofs) named the block, 165 m
+    # from the spot, where the brain had answered a rooftop 870 m off
+    def run_lens(self, lower_reply, engine="lens-uc"):
+        from PIL import Image
+        from geochallenge import cli
+        calls = []
+
+        def search(path, _folder, wait=0):
+            with Image.open(path) as image:
+                calls.append((image.size, image.convert("RGB").getpixel((20, 25))))
+            if len(calls) == 1:
+                return {"status": "ok", "engine": engine, "json": "lens.json",
+                        "rows": [{"kind": "page", "title": "Fortville skyline at dusk",
+                                  "url": "https://example.org/a"}]}
+            if isinstance(lower_reply, Exception):
+                raise lower_reply
+            return lower_reply
+        with tempfile.TemporaryDirectory() as tmp:
+            image = os.path.join(tmp, "q.jpg")
+            photo = Image.new("RGB", (40, 100), "red")  # sky red, foreground blue
+            photo.paste((0, 0, 255), (0, 50, 40, 100))
+            photo.save(image)
+            args = cli.build_parser().parse_args(["lens", image, "--out",
+                                                  os.path.join(tmp, "lens"), "--no-geocode"])
+            with mock.patch.object(ris_lens, "search", side_effect=search):
+                result, _ = cli.cmd_lens(args)
+        return result, calls
+
+    def test_lens_also_searches_the_lower_half_of_the_photo(self):
+        result, calls = self.run_lens(
+            {"status": "ok", "engine": "vision", "json": "lower.json",
+             "rows": [{"kind": "entity", "title": "Roof"},
+                      {"kind": "page", "title": "Kelmora Square shops",
+                       "url": "https://example.org/b"}]})
+        (whole, _sky), (half, (red, _green, blue)) = calls
+        self.assertEqual((whole, half), ((40, 100), (40, 50)))
+        self.assertGreater(blue, 200)  # the foreground, not the sky
+        self.assertLess(red, 60)
+        self.assertEqual(result["lower_half"]["titles"], ["Kelmora Square shops"])
+        keys = list(result)  # short fields print in this order: the photo's places first
+        self.assertLess(keys.index("candidate_places"), keys.index("lower_half"))
+
+    def test_a_captcha_on_the_lower_half_keeps_the_photo_s_results(self):
+        result, _calls = self.run_lens({"status": "captcha", "note": "solve it in Chrome"})
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["lower_half"], {"status": "captcha",
+                                                "error": "solve it in Chrome"})
+
+    def test_a_crash_on_the_lower_half_keeps_the_photo_s_results(self):
+        result, _calls = self.run_lens(OSError("browser closed"))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["lower_half"]["status"], "error")
+        self.assertIn("browser closed", result["lower_half"]["error"])
+
+    def test_the_person_route_is_not_asked_for_a_second_page(self):
+        result, calls = self.run_lens({"status": "ok", "rows": []}, engine="lens-chrome")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["lower_half"]["status"], "skipped")
 
 
 class TestChromeBridge(unittest.TestCase):

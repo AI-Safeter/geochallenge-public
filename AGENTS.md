@@ -13,7 +13,10 @@ attachment (`--text-only`) every fact comes from a tool output.
 
 1. Start from the prelude (already run): `exif`, `ocr` (skipped without an
    OCR engine), `ris`, `lens` (Google; skipped without an API key or the Lens
-   Chrome, never retry it) and `country`; run `sites` yourself when a page title names a place.
+   Chrome, never retry it; its `lower_half`, when present, searched the photo's
+   foreground, which can name where the camera stood when the whole photo names a
+   famous skyline: `geocode-name` a place its titles name) and `country`; run
+   `sites` yourself when a page title names a place.
    `ris` verifies the Commons files among its top rows (a pass is a lead at
    the file's geotag); `ris --match` (not in the prelude) matches all the rows: same_place rows are
    leads; geocode their slug text, then look for rivals. Read the TIME line: a
@@ -68,7 +71,7 @@ python -m geochallenge osm --lat LAT --lon LON --radius 250 --tag amenity=cafe
 python -m geochallenge corridor IMAGE --clue "TOWN 1" --clue "TOWN 2" --country CC --out OUT/corridor   # ~10-12 min
 python -m geochallenge pano --lat LAT --lon LON --radius 1000   # is there official Street View here (a second)
 python -m geochallenge streetview --lat LAT --lon LON --out OUT/sv1   # save its views to look at (or --panoid ID)
-python -m geochallenge photospheres IMAGE --lat LAT --lon LON --out OUT/ps   # user 360 photos within 500 m of a landmark or town lead (~2-4 min)
+python -m geochallenge photospheres IMAGE --lat LAT --lon LON --out OUT/ps   # user 360 photos within 500 m of a lead (~2-5 min); a photo from a rooftop, rampart or viewpoint is invisible to Street View (solve, scan): centre it on where the camera stood, not on the landmark in view
 python -m geochallenge scan IMAGE --cell LAT,LON --cell LAT,LON   # which candidate tile looks most like the photo (~10-30 s a tile)
 python -m geochallenge scan IMAGE --area S,W,N,E   # every covered tile of a small territory (box <= 400 tiles; 16 a run, area.more = the rest)
 python -m geochallenge solve IMAGE --bbox S,W,N,E --out OUT/solve   # one tile <= 0.12 deg

@@ -16,13 +16,49 @@ RPC = ("https://maps.googleapis.com/$rpc/google.internal.maps.mapsjs.v1."
 UA = "Mozilla/5.0"
 PANOS = "https://lh3.ggpht.com/jsapi2/a/b/c/w{width}-h{height}/{panoid}"
 MAX_WIDTH = 4096  # a 512 px view of 70 degrees needs ~2.6k px of the 360
-# checked against a photo: the search stays near the lead (1000 m at 150 m spacing is ~140
-# lookups), the nearest 30 spheres are downloaded (~2 s each) and the best views of the 3
-# best-scoring spheres are verified
+# checked against a photo: the search stays near the lead (1000 m is ~185 lookups), the
+# nearest 40 spheres are downloaded (~2 s each; a town photo's two matches 200 m from its
+# lead ranked 27th and 29th by distance) and the best views of the 3 best-scoring spheres
+# are verified
 RADIUS_MAX_M = 1000.0
-SPHERES_MAX = 30
+SPHERES_MAX = 40
 VERIFY_MAX = 3
 FAILS_MAX = 5  # lookups failing in a row: a blocked or unreachable endpoint, left alone
+# a lookup answers with ONE sphere, the nearest: in a city centre the 150 m grid misses
+# most. A rooftop photo (2026-12-18), searched from the building it was taken on: the 150 m
+# grid found 37 spheres within 500 m, neither of the two that matched; with this ring, 62
+# and both (ranks 15 and 24). From a point 126 m away the ring missed both, so the lead must
+# be where the camera stood. ~50 more lookups
+INNER_RADIUS_M = 100.0
+INNER_SPACING_M = 25.0
+
+
+def grid(radius_m, spacing_m):
+    """Lookup offsets (north, east) in metres, nearest first: a ``spacing_m`` grid to
+    ``radius_m`` and an INNER_SPACING_M one to INNER_RADIUS_M."""
+    points = set()
+    for step, reach in ((spacing_m, radius_m), (INNER_SPACING_M, min(INNER_RADIUS_M, radius_m))):
+        rings = int(reach / step)
+        points |= {(i * step, j * step) for i in range(-rings, rings + 1)
+                   for j in range(-rings, rings + 1) if math.hypot(i * step, j * step) <= reach}
+    return sorted(points, key=lambda point: math.hypot(*point))
+
+
+def metres(row, lat, lon):
+    """Ground distance from (lat, lon) to a sphere row, flat-earth (spheres are near)."""
+    return math.hypot((row["lat"] - lat) * 111320.0,
+                      (row["lon"] - lon) * 111320.0 * math.cos(math.radians(lat)))
+
+
+def nearest(rows, lat, lon):
+    """The SPHERES_MAX spheres to check, nearest first: at most half of them within
+    INNER_RADIUS_M, where the inner ring finds dozens in a city centre (nearest first
+    alone, a 500 m search checked nothing beyond ~150 m)."""
+    rows = sorted(rows, key=lambda row: metres(row, lat, lon))
+    inner = [row for row in rows if metres(row, lat, lon) <= INNER_RADIUS_M]
+    kept = inner[:SPHERES_MAX // 2]
+    kept += [row for row in rows if row not in inner][:SPHERES_MAX - len(kept)]
+    return sorted(kept, key=lambda row: metres(row, lat, lon))
 
 
 def _body(lat, lon, radius):
@@ -74,31 +110,30 @@ def find(lat, lon, radius_m=500, spacing_m=150.0):
     row stop the search (the lookups never sent count as failed). A search with failures is no answer to reuse: it is kept under another
     name, read only by cached_pano."""
     folder = cache_dir("photospheres")
-    cache_path = os.path.join(folder, f"grid_{lat:.4f}_{lon:.4f}_{radius_m:g}_{spacing_m:g}.json")
+    cache_path = os.path.join(folder, f"grid_{lat:.4f}_{lon:.4f}_{radius_m:g}_{spacing_m:g}"
+                                      f"_in{INNER_RADIUS_M:g}_{INNER_SPACING_M:g}.json")
     if os.path.exists(cache_path):
         with open(cache_path) as handle:
             return json.load(handle), 0
     panos, failed = {}, 0
-    dlat = spacing_m / 111320.0
-    dlon = spacing_m / (111320.0 * math.cos(math.radians(lat)))
-    rings = int(radius_m / spacing_m)
-    grid = [(i, j) for i in range(-rings, rings + 1) for j in range(-rings, rings + 1)
-            if math.hypot(i * spacing_m, j * spacing_m) <= radius_m]
+    per_lat = 111320.0
+    per_lon = 111320.0 * math.cos(math.radians(lat))
+    offsets = grid(radius_m, spacing_m)
     in_a_row = 0
-    for calls, (i, j) in enumerate(grid, 1):
+    for calls, (north, east) in enumerate(offsets, 1):
         try:
-            parsed, in_a_row = parse_pano(_post(_body(lat + i * dlat, lon + j * dlon, 120.0))), 0
+            parsed = parse_pano(_post(_body(lat + north / per_lat, lon + east / per_lon, 120.0)))
+            in_a_row = 0
         except Exception:  # a failed lookup: counted, the scan goes on unless blocked
             parsed, failed, in_a_row = None, failed + 1, in_a_row + 1
             if in_a_row >= FAILS_MAX:
-                failed += len(grid) - calls
+                failed += len(offsets) - calls
                 break
         if calls % 5 == 0:
             time.sleep(0.2)  # <= 5 requests per second
         if parsed and parsed["id"] not in panos:
             panos[parsed["id"]] = parsed
-    rows = sorted(panos.values(),
-                  key=lambda row: math.hypot(row["lat"] - lat, row["lon"] - lon))
+    rows = sorted(panos.values(), key=lambda row: metres(row, lat, lon))
     path = cache_path[:-len(".json")] + "_partial.json" if failed else cache_path
     with open(path + ".part", "w") as handle:  # cached_pano reads every grid file
         json.dump(rows, handle, indent=1)
