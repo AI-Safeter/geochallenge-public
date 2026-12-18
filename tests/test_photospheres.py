@@ -113,6 +113,14 @@ class TestFind(unittest.TestCase):
         self.assertEqual(ids, [f"in{n}" for n in range(half)]
                          + [f"out{n}" for n in range(photospheres.SPHERES_MAX - half)])
 
+    def test_slots_farther_spheres_leave_go_to_the_inner_ones(self):
+        per_m = 1 / 111320
+        inner = [{"id": f"in{n}", "lat": 1.0 + 2 * n * per_m, "lon": 2.0} for n in range(35)]
+        outer = [{"id": f"out{n}", "lat": 1.0 - (120 + 10 * n) * per_m, "lon": 2.0}
+                 for n in range(5)]
+        ids = [row["id"] for row in photospheres.nearest(outer + inner, 1.0, 2.0)]
+        self.assertEqual(ids, [f"in{n}" for n in range(35)] + [f"out{n}" for n in range(5)])
+
     def test_a_partial_search_still_lists_its_spheres_for_verify(self):
         folder = tempfile.mkdtemp()
         answers = iter([REPLY])
@@ -278,6 +286,16 @@ class TestEvidence(unittest.TestCase):
                                              self.LEADS)
         location, _radius = loop._lead_location(None, [], records)
         self.assertEqual((location["lat"], location["lon"]), (1.0, 2.0))
+
+    def test_a_photosphere_pass_outranks_the_brain_s_own_pick(self):
+        # the brain claims a geocoded landmark 0.9 km off; the sphere that passed speaks
+        claimed = {"kind": "claimed_tool_point", "lat": 1.008, "lon": 2.0, "radius_km": 1.0,
+                   "place": "Fortville museum"}
+        records = loop.evidence_from("photospheres q.jpg --lat 1 --lon 2 --out o/ps",
+                                     self.LEADS)
+        location, radius = loop._lead_location({"name": "Fortville museum"}, [], records,
+                                               claimed=claimed)
+        self.assertEqual((location["lat"], location["lon"], radius), (1.0, 2.0, 2.0))
 
     def test_a_check_of_another_image_says_nothing_about_the_query(self):
         files = SimpleNamespace(is_query=lambda image: image == "q.jpg")

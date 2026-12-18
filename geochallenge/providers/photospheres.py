@@ -27,8 +27,8 @@ FAILS_MAX = 5  # lookups failing in a row: a blocked or unreachable endpoint, le
 # a lookup answers with ONE sphere, the nearest: in a city centre the 150 m grid misses
 # most. A rooftop photo (2026-12-18), searched from the building it was taken on: the 150 m
 # grid found 37 spheres within 500 m, neither of the two that matched; with this ring, 62
-# and both (ranks 15 and 24). From a point 126 m away the ring missed both, so the lead must
-# be where the camera stood. ~50 more lookups
+# and both. From places its titles named 126 m and 254 m away, what turns up is luck of the
+# grid: neither of them, then a third matching sphere 66 m from the spot. ~50 more lookups
 INNER_RADIUS_M = 100.0
 INNER_SPACING_M = 25.0
 
@@ -51,13 +51,14 @@ def metres(row, lat, lon):
 
 
 def nearest(rows, lat, lon):
-    """The SPHERES_MAX spheres to check, nearest first: at most half of them within
+    """The SPHERES_MAX spheres to check, nearest first: half the slots for spheres beyond
     INNER_RADIUS_M, where the inner ring finds dozens in a city centre (nearest first
-    alone, a 500 m search checked nothing beyond ~150 m)."""
+    alone, a 500 m search checked nothing beyond ~150 m); slots they leave go inside."""
     rows = sorted(rows, key=lambda row: metres(row, lat, lon))
+    outer = [row for row in rows if metres(row, lat, lon) > INNER_RADIUS_M]
     inner = [row for row in rows if metres(row, lat, lon) <= INNER_RADIUS_M]
-    kept = inner[:SPHERES_MAX // 2]
-    kept += [row for row in rows if row not in inner][:SPHERES_MAX - len(kept)]
+    outer = outer[:SPHERES_MAX - min(len(inner), SPHERES_MAX // 2)]
+    kept = inner[:SPHERES_MAX - len(outer)] + outer
     return sorted(kept, key=lambda row: metres(row, lat, lon))
 
 

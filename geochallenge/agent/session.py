@@ -461,7 +461,10 @@ def cmd_session(args):
             f"`session final {args.out} --claim '{{...}}'`. A slow tool (scan, solve) may be "
             f"moved to the background by your shell after a few minutes: then run "
             f"`session wait {args.out}` (it returns within 3 minutes) until it prints the "
-            "result.")
+            "result. A view from a rooftop, terrace, rampart or viewpoint has no Street View "
+            "car behind it, so solve and scan rarely find it: before you answer, run "
+            f"`photospheres IMAGE --lat LAT --lon LON --out {args.out}/ps` (~3 min) at each "
+            "place the results name where the camera may have stood (geocode-name it first).")
     out = args.target
     if args.action == "run":
         tokens = list(args.rest or [])
