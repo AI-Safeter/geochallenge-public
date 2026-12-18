@@ -1127,20 +1127,21 @@ def cmd_lens(args):
     names, places = _names_and_places(texts, args.no_geocode)
     lower = ({"status": "skipped", "note": "the person route solves one page per search"}
              if result.get("engine") == "lens-chrome" else _lens_lower_half(args.image, out))
+    # decision fields first: the agent loop prints a prelude result's first 2500 chars
+    # as they come (30 page rows, ~12 KB, hid everything after them)
     return {"status": "ok", "engine": result.get("engine"), "json": result.get("json"),
             "best_guess": [row["title"] for row in rows if row.get("kind") == "best_guess"],
+            "candidate_places": places, "lower_half": lower, "name_frequencies": names,
             "entities": [{"name": row["title"], "score": row.get("score")}
                          for row in rows if row.get("kind") == "entity"][:15],
-            "pages": [{"title": row.get("title"), "domain": urlparse(row["url"]).netloc,
-                       "url": row["url"], "full_match": row.get("full_match")}
-                      for row in rows if row.get("kind") == "page" and row.get("url")][:30],
-            "images": (result.get("images") or [])[:20],
-            "name_frequencies": names, "candidate_places": places,
-            "lower_half": lower,  # after the photo's places: a print cut drops it first
-            **({"page_text": result["text"][:2000]} if result.get("text") else {}),
             "attribution_note": "page titles, entities and page text (Google's AI overview "
                                 "included) are unverified attribution: they propose "
-                                "hypotheses, they never confirm a place"}, None
+                                "hypotheses, they never confirm a place",
+            **({"page_text": result["text"][:2000]} if result.get("text") else {}),
+            "images": (result.get("images") or [])[:20],
+            "pages": [{"title": row.get("title"), "domain": urlparse(row["url"]).netloc,
+                       "url": row["url"], "full_match": row.get("full_match")}
+                      for row in rows if row.get("kind") == "page" and row.get("url")][:30]}, None
 
 
 def cmd_wise(args):

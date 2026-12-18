@@ -202,10 +202,10 @@ class TestCheck(unittest.TestCase):
 
 
 class TestCommand(unittest.TestCase):
-    def run_command(self, image, broken=(), unreadable=()):
+    def run_command(self, image, broken=(), unreadable=(), panos=None):
         from geochallenge import cli
-        panos = [{"id": f"P{n}", "lat": 1.0 + n / 10000, "lon": 2.0, "date": None,
-                  "heading": None, "size": [2048, 1024]} for n in range(50)]
+        panos = panos or [{"id": f"P{n}", "lat": 1.0 + n / 10000, "lon": 2.0, "date": None,
+                           "heading": None, "size": [2048, 1024]} for n in range(50)]
         seen = {}
 
         def download(pano):
@@ -251,6 +251,16 @@ class TestCommand(unittest.TestCase):
         self.assertIn("P1", errors)
         self.assertIn("P2", errors)
         self.assertFalse(os.path.exists(f"{self.out}/P2.jpg"))  # a broken file is not reused
+
+    def test_spheres_beyond_the_inner_ring_keep_half_the_checks(self):
+        # 30 spheres within 100 m and 30 beyond: nearest first alone stops at 210 m
+        per_m = 1 / 111320
+        panos = ([{"id": f"I{n}", "lat": 1.0 + 3 * n * per_m, "lon": 2.0} for n in range(30)]
+                 + [{"id": f"O{n}", "lat": 1.0 - (120 + 10 * n) * per_m, "lon": 2.0}
+                    for n in range(30)])
+        result, seen, _find = self.run_command("q.jpg", panos=panos)
+        self.assertEqual(len(seen["ids"]), photospheres.SPHERES_MAX)
+        self.assertIn("40 checked, out to 310 m", result["table"].splitlines()[0])
 
     def test_a_missing_photo_is_an_error_before_any_search(self):
         from geochallenge import cli

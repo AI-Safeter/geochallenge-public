@@ -229,6 +229,36 @@ class TestLowerHalf(unittest.TestCase):
         keys = list(result)  # short fields print in this order: the photo's places first
         self.assertLess(keys.index("candidate_places"), keys.index("lower_half"))
 
+    def test_both_brains_read_the_places_and_the_lower_half_first(self):
+        # the agent loop prints a prelude result's first 2500 chars as they come, a
+        # session its short fields first: 30 page rows (~12 KB) went before either
+        from geochallenge import cli
+        from geochallenge.agent.loop import summarize
+        from geochallenge.agent.session import _shown
+        pages = [{"kind": "page", "title": f"Fortville rooftops and harbour view number {n} "
+                  "seen from the old town walls at dusk", "url": f"https://example.org/{n}"}
+                 for n in range(30)]
+        lower = [{"kind": "page", "title": f"Kelmora Square shops and arcade, photo {n}",
+                  "url": f"https://example.org/k{n}"} for n in range(6)]
+        places = [{"name": f"Place{n}", "count": 9 - n, "score": 9 - n, "lat": 1.0, "lon": 2.0,
+                   "label": "Place, Some Street, Old Town, Fortville, Region, Country " * 2,
+                   "source": "nominatim", "point_feature": False} for n in range(5)]
+        names = [{"name": f"Name number {n}", "count": 3, "score": 3} for n in range(15)]
+        replies = iter([{"status": "ok", "engine": "lens-uc", "rows": pages},
+                        {"status": "ok", "engine": "lens-uc", "rows": lower}])
+        with tempfile.TemporaryDirectory() as tmp:
+            image = os.path.join(tmp, "q.jpg")
+            from PIL import Image
+            Image.new("RGB", (40, 100), "white").save(image)
+            args = cli.build_parser().parse_args(["lens", image, "--out", tmp])
+            with mock.patch.object(ris_lens, "search", side_effect=lambda *a, **k: next(replies)), \
+                    mock.patch.object(cli, "_names_and_places",
+                                      side_effect=[(names, places), (names[:5], [])]):
+                result, _ = cli.cmd_lens(args)
+        for text in (summarize(result, 2500), summarize(_shown(result), 2500)):
+            self.assertIn('"candidate_places"', text)
+            self.assertIn("Kelmora Square shops and arcade, photo 5", text)
+
     def test_a_captcha_on_the_lower_half_keeps_the_photo_s_results(self):
         result, _calls = self.run_lens({"status": "captcha", "note": "solve it in Chrome"})
         self.assertEqual(result["status"], "ok")

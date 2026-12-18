@@ -151,7 +151,7 @@ geochal shadow --date 2024-06-21 --time 14:00 --utc-offset 2 --bearing 0 --ratio
 | `sites IMAGE --out DIR` | RIS place names -> geocode -> Commons photos -> ranked site table (verify_pair); 5-17 min, so run it when a ris/lens page title names a place |
 | `corridor IMAGE --clue "SIGN TEXT" [--kind K=V] [--country CC] --out DIR` | a sign names a place: OSM features of a kind around it (railway stops: those on the OSM lines through the sign towns first, then the rest of the area) -> Commons photos -> MegaLoc rank -> verify_pair (sign towns: GeoNames, OSM towns, one-letter slips, then Photon inside `--country`, flagged `fuzzy`) |
 | `refphotos --lat --lon` | reference photos with camera position (Commons, Camptocamp) |
-| `photospheres [IMAGE] --lat --lon [--radius-m 500]` | Google Maps user photospheres near a point; with IMAGE, the nearest 40 ranked against the photo and the best 3 verified (a pass is a lead at that sphere) |
+| `photospheres [IMAGE] --lat --lon [--radius-m 500]` | Google Maps user photospheres near a point; with IMAGE, 40 of them (nearest first, half kept for those beyond 100 m) ranked against the photo and the best 3 verified (a pass is a lead at that sphere) |
 | `clues-to-countries --fact K=V ...` | facts read in the photo (script, language, phone, domain, plate, street word, ...) -> additive country scores |
 | `clue-search "FEATURE" ["FEATURE" ...]` | one search per visual feature (road lines, bollards, poles, soil) over the GeoGuessr tips; `countries` ranks the countries they name, summed over the features (hints only) |
 | `country-tips CC [CC ...]` | the GeoGuessr tips that single out each candidate country (ISO codes), to check the photo against |

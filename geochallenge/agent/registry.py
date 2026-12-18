@@ -207,13 +207,15 @@ REGISTRY = (
     Tool("photospheres", "photospheres",
          "Google Maps user photospheres (360-degree photos people uploaded, often where no "
          "Street View car goes: ramparts, viewpoints, squares, trails) within --radius-m "
-         "(at most 1000) of a lead: the nearest 40 are ranked against the photo and the "
-         "best 3 verified (~2-5 min). A pass is a LEAD at that sphere (one photo, rivals "
-         "unscored). A photo taken from a rooftop, rampart or viewpoint is invisible to "
+         "(at most 1000) of a lead: 40 of them, nearest first, are ranked against the "
+         "photo and the best 3 verified (~2-5 min). A pass is a LEAD at that sphere (one "
+         "photo, rivals unscored). A photo taken from a rooftop, rampart or viewpoint is "
+         "invisible to "
          "Street View (solve, scan): centre this on where the camera may have stood (the "
          "building, rooftop bar or rampart a name points to), not on the landmark in view; "
-         "spheres within 100 m are searched closely (at most half the checks), farther "
-         "ones sparsely; the table says how far out the checked ones reach.",
+         "spheres within 100 m are searched closely, farther ones sparsely (they keep half "
+         "the checks when there are that many); the table says how far out the checked "
+         "ones reach.",
          "photospheres {image} --lat LAT --lon LON --radius-m 500 --out {out}/ps", "high"),
     Tool("scan", "scan",
          "Rank candidate tiles before a solve: each --cell LAT,LON (copy them from "

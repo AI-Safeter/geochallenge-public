@@ -769,6 +769,17 @@ class TestSessionWithTheFastLoop(Case):
         ran, _text = self.start(no_match, os.path.join(self.tmp, "b"))
         self.assertEqual(ran, ["ris", "sites"])
 
+    def test_session_start_points_views_from_above_at_photospheres(self):
+        # a session brain reads only this text, never AGENTS.md (a rooftop photo,
+        # 2026-12-18: Street View solve and scan, then a landmark 0.87 km off)
+        from geochallenge.agent import session
+        args = cli.build_parser().parse_args(["session", "start", "q.jpg", "--out", "o"])
+        with mock.patch.object(session, "start", return_value="RESULTS"):
+            _result, text = session.cmd_session(args)
+        self.assertIn("RESULTS", text)
+        self.assertIn("rooftop", text)
+        self.assertIn("`photospheres IMAGE --lat LAT --lon LON --out o/ps`", text)
+
     def test_session_start_default_is_the_agent_prelude(self):
         args = cli.build_parser().parse_args(["session", "start", "q.jpg"])
         self.assertEqual(tuple(args.prelude.split(",")), PRELUDE_TOOLS)

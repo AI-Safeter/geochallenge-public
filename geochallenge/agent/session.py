@@ -463,8 +463,9 @@ def cmd_session(args):
             f"`session wait {args.out}` (it returns within 3 minutes) until it prints the "
             "result. A view from a rooftop, terrace, rampart or viewpoint has no Street View "
             "car behind it, so solve and scan rarely find it: before you answer, run "
-            f"`photospheres IMAGE --lat LAT --lon LON --out {args.out}/ps` (~3 min) at each "
-            "place the results name where the camera may have stood (geocode-name it first).")
+            f"`photospheres IMAGE --lat LAT --lon LON --out {args.out}/ps` (~2-5 min) at the "
+            "two or three places the results name where the camera most likely stood "
+            "(geocode-name each first).")
     out = args.target
     if args.action == "run":
         tokens = list(args.rest or [])

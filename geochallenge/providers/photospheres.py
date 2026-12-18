@@ -16,10 +16,10 @@ RPC = ("https://maps.googleapis.com/$rpc/google.internal.maps.mapsjs.v1."
 UA = "Mozilla/5.0"
 PANOS = "https://lh3.ggpht.com/jsapi2/a/b/c/w{width}-h{height}/{panoid}"
 MAX_WIDTH = 4096  # a 512 px view of 70 degrees needs ~2.6k px of the 360
-# checked against a photo: the search stays near the lead (1000 m is ~185 lookups), the
-# nearest 40 spheres are downloaded (~2 s each; a town photo's two matches 200 m from its
-# lead ranked 27th and 29th by distance) and the best views of the 3 best-scoring spheres
-# are verified
+# checked against a photo: the search stays near the lead (1000 m is ~185 lookups), 40
+# spheres are downloaded, nearest first (~2 s each; a town photo's two matches 200 m from
+# its lead ranked 27th and 29th by distance; see nearest()) and the best views of the 3
+# best-scoring spheres are verified
 RADIUS_MAX_M = 1000.0
 SPHERES_MAX = 40
 VERIFY_MAX = 3
