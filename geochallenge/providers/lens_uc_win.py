@@ -103,14 +103,23 @@ def results_links(driver):
         """) or []
 
 
+def result_tiles(driver):
+    """The page's links to the pages Lens found (wrapped or external)."""
+    return [href for href, _ in results_links(driver)
+            if "/goto?url=" in href or ("://" in href and "google." not in href
+                                        and "gstatic." not in href)]
+
+
+def met_captcha(driver):
+    """A captcha instead of results; a page with results may say "unusual traffic" itself."""
+    return not result_tiles(driver) and is_captcha(driver.current_url, body_text(driver))
+
+
 def wait_for_results(driver, seconds=RESULT_WAIT_S):
-    """Until the page shows result tiles (wrapped or external links), or ``seconds``."""
+    """Until the page shows result tiles, or ``seconds``."""
     deadline = time.time() + seconds
     while time.time() < deadline:
-        tiles = [href for href, _ in results_links(driver)
-                 if "/goto?url=" in href or ("://" in href and "google." not in href
-                                             and "gstatic." not in href)]
-        if len(tiles) > 5:
+        if len(result_tiles(driver)) > 5:
             time.sleep(2.0)  # late tiles
             return
         time.sleep(1.0)
@@ -128,9 +137,11 @@ def search(image, profile, driver_dir):
         if not url:
             return {"status": "error", "error": "the Lens upload returned no results URL"}
         driver.get(url)
-        if is_captcha(driver.current_url, body_text(driver)):
+        if met_captcha(driver):
             return {"status": "captcha", "note": "google showed a captcha (left alone)"}
         wait_for_results(driver)
+        if met_captcha(driver):  # it can come while loading
+            return {"status": "captcha", "note": "google showed a captcha (left alone)"}
         return {"status": "ok", "url": driver.current_url, "text": body_text(driver),
                 "links": results_links(driver)}
     finally:

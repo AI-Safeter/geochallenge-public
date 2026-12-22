@@ -1082,7 +1082,7 @@ def _names_and_places(texts, no_geocode=False, top=15, geocode_top=5):
     return names, places
 
 
-def _lens_lower_half(image, out):
+def _lens_lower_half(image, out, wait):
     """Lens on the photo's lower half, compact: the whole photo finds what is famous in it
     (a skyline seen from many places), the foreground (roofs, shopfronts, signs) is where
     the camera stood. A rooftop photo (2026-12-18): the whole photo led the brain to a
@@ -1098,7 +1098,7 @@ def _lens_lower_half(image, out):
         with Image.open(image) as photo:
             photo = ImageOps.exif_transpose(photo).convert("RGB")
             photo.crop((0, photo.height // 2, photo.width, photo.height)).save(crop, quality=95)
-        found = search(crop, folder)
+        found = search(crop, folder, wait=wait)
     except Exception as exc:  # the photo's own results stand without it
         return {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:200]}
     if found.get("status") != "ok":  # a captcha page explains itself in its note
@@ -1126,10 +1126,12 @@ def cmd_lens(args):
     texts = [row["title"] for row in rows if row.get("title")]
     names, places = _names_and_places(texts, args.no_geocode)
     lower = ({"status": "skipped", "note": "the person route solves one page per search"}
-             if result.get("engine") == "lens-chrome" else _lens_lower_half(args.image, out))
+             if result.get("engine") == "lens-chrome" and not result.get("cached")
+             else _lens_lower_half(args.image, out, args.wait))
     # decision fields first: the agent loop prints a prelude result's first 2500 chars
     # as they come (30 page rows, ~12 KB, hid everything after them)
     return {"status": "ok", "engine": result.get("engine"), "json": result.get("json"),
+            **({"cached": result["cached"]} if result.get("cached") else {}),
             "best_guess": [row["title"] for row in rows if row.get("kind") == "best_guess"],
             "candidate_places": places, "lower_half": lower, "name_frequencies": names,
             "entities": [{"name": row["title"], "score": row.get("score")}
@@ -1811,9 +1813,10 @@ def build_parser():
     p.add_argument("--wait", type=int, default=0,
                    help="without GOOGLE_VISION_API_KEY: N > 0 opens Lens in your own Chrome "
                         "(WSL, setup.sh --lens-chrome) and gives you N seconds to solve "
-                        "Google's captcha; 0 (default) uses the Lens Chrome (setup.sh "
-                        "--lens-uc) when made, else sends nothing and reports status "
-                        "unavailable. Ignored with the key")
+                        "Google's captcha; 0 (default) returns the photo's saved answer, "
+                        "else uses the Lens Chrome (setup.sh --lens-uc) when made, else "
+                        "sends nothing and reports status unavailable. With the key, N > 0 "
+                        "only asks Google again")
     p.set_defaults(func=cmd_lens)
 
     p = sub.add_parser("wise", parents=[common],

@@ -14,6 +14,15 @@ from geochallenge.providers import ris_lens
 MARKERS = (b"MARKER-EXIF-OWNER", b"MARKER-COMMENT-OWNER", b"MARKER-XMP-OWNER")
 
 
+def setUpModule():
+    """Saved answers go to a throwaway folder, never the checkout's .cache."""
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    patch = mock.patch.object(ris_lens, "LENS_CACHE", folder.name)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 def planted_jpeg(path, size=(40, 30)):
     """A photo carrying owner markers in EXIF, the JPEG comment and XMP."""
     from PIL import Image
@@ -86,7 +95,7 @@ class TestVision(unittest.TestCase):
                                   return_value={"status": "ok", "rows": [], "images": []}) as api, \
                 mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"), \
                 mock.patch.object(ris_lens, "chrome_search") as chrome:
-            result = ris_lens.search("q.jpg", tmp, key="K", wait=300)  # the key wins
+            result = ris_lens.search(__file__, tmp, key="K", wait=300)  # the key wins
             self.assertTrue(os.path.exists(result["json"]))
         api.assert_called_once()
         chrome.assert_not_called()
@@ -131,7 +140,7 @@ class TestKeylessRoute(unittest.TestCase):
                 mock.patch.object(ris_lens.subprocess, "run") as run, \
                 mock.patch.object(ris_lens.subprocess, "Popen") as popen:
             out = os.path.join(tmp, "lens")
-            result = ris_lens.search("q.jpg", out, wait=wait)
+            result = ris_lens.search(__file__, out, wait=wait)
             written = os.path.exists(os.path.join(out, "lens.json"))
         api.assert_not_called()
         run.assert_not_called()
@@ -170,7 +179,7 @@ class TestKeylessRoute(unittest.TestCase):
             os.makedirs(out)
             with open(os.path.join(out, "lens.json"), "w") as handle:
                 handle.write('{"status": "ok", "rows": []}')  # an earlier interactive run
-            args = cli.build_parser().parse_args(["lens", "q.jpg", "--out", out])
+            args = cli.build_parser().parse_args(["lens", __file__, "--out", out])
             with mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": ""}), \
                     mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"), \
                     mock.patch.object(ris_lens, "uc_python", return_value=None), \
@@ -270,6 +279,24 @@ class TestLowerHalf(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["lower_half"]["status"], "error")
         self.assertIn("browser closed", result["lower_half"]["error"])
+
+    def test_a_lower_half_folder_that_cannot_be_made_keeps_the_photo_s_results(self):
+        make = os.makedirs
+
+        def refuse(path, *args, **kwargs):
+            if path.endswith("lower_half"):
+                raise PermissionError("read-only folder")
+            return make(path, *args, **kwargs)
+        with mock.patch("os.makedirs", refuse):
+            result, _calls = self.run_lens({"status": "ok", "rows": []})
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("read-only folder", result["lower_half"]["error"])
+
+    def test_vision_s_best_guess_is_a_title_of_the_lower_half(self):
+        result, _calls = self.run_lens({"status": "ok", "engine": "vision", "rows": [
+            {"kind": "best_guess", "title": "kelmora square"},
+            {"kind": "entity", "title": "Roof"}]}, engine="vision")
+        self.assertEqual(result["lower_half"]["titles"], ["kelmora square"])
 
     def test_the_person_route_is_not_asked_for_a_second_page(self):
         result, calls = self.run_lens({"status": "ok", "rows": []}, engine="lens-chrome")
@@ -596,7 +623,7 @@ class TestLensChrome(unittest.TestCase):
                 mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"), \
                 mock.patch.object(ris_lens, "uc_search") as uc, \
                 mock.patch.object(ris_lens, "chrome_search", return_value=ok) as chrome:
-            ris_lens.search("q.jpg", os.path.join(tmp, "lens"), wait=300)
+            ris_lens.search(__file__, os.path.join(tmp, "lens"), wait=300)
         chrome.assert_called_once()
         uc.assert_not_called()
 
@@ -625,12 +652,163 @@ class TestLensChrome(unittest.TestCase):
         from geochallenge import cli
         page = {"status": "ok", "engine": "lens-uc", "rows": ris_lens.parse_lens_links(
             LENS_PAGE["links"]), "text": LENS_PAGE["text"], "json": "o/lens.json"}
-        args = cli.build_parser().parse_args(["lens", "q.jpg", "--out", "o", "--no-geocode"])
-        with mock.patch.object(ris_lens, "search", return_value=page):
-            result, _ = cli.cmd_lens(args)
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(ris_lens, "search", return_value=page):
+            result, _ = cli.cmd_lens(cli.build_parser().parse_args(
+                ["lens", "q.jpg", "--out", out, "--no-geocode"]))
         self.assertIn("Fortville", result["page_text"])
         self.assertEqual(len(result["pages"]), 2)
 
+
+
+class TestSavedAnswers(unittest.TestCase):
+    """Google answers one photo once: a rerun reads the saved answer and uploads nothing
+    (5 of the first 23 uploads were repeats, and one of them met the captcha)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.image = planted_jpeg(os.path.join(self.tmp.name, "q.jpg"))
+        for patch in (mock.patch.object(ris_lens, "LENS_CACHE",
+                                        os.path.join(self.tmp.name, "saved")),
+                      mock.patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": ""}),
+                      mock.patch.object(ris_lens, "bridge_python", return_value="py.exe"),
+                      mock.patch.object(ris_lens, "uc_python", return_value="lensuc.exe")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def out(self, name):
+        return os.path.join(self.tmp.name, name, "lens")
+
+    def answer(self, engine="lens-uc", **changes):
+        return {"status": "ok", "engine": engine, "images": [], "text": "AI Overview",
+                "rows": self.rows(30), **changes}
+
+    def rows(self, count):
+        return [{"kind": "page", "title": f"Kelmora quay {index}",
+                 "url": f"https://example.org/{index}"} for index in range(count)]
+
+    def test_the_same_photo_is_uploaded_once(self):
+        import datetime
+        page = os.path.join(self.out("first_run"), "page.html")
+        with mock.patch.object(ris_lens, "uc_search",
+                               return_value=self.answer(page=page)) as upload:
+            first = ris_lens.search(self.image, self.out("first_run"))
+            again = ris_lens.search(self.image, self.out("second_run"))
+        self.assertEqual(upload.call_count, 1)
+        self.assertNotIn("cached", first)
+        self.assertEqual(again["cached"], datetime.date.today().isoformat())
+        self.assertEqual((again["status"], again["rows"]), ("ok", first["rows"]))
+        self.assertEqual(again["json"], os.path.join(self.out("second_run"), "lens.json"))
+        with open(again["json"], encoding="utf-8") as handle:
+            saved = json.load(handle)
+        self.assertEqual(saved["image_sha1"], first["image_sha1"])  # `sites` checks it
+        self.assertNotIn("first_run", json.dumps([again, saved]))  # no earlier run's folder
+
+    def test_another_photo_is_uploaded(self):
+        other = planted_jpeg(os.path.join(self.tmp.name, "other.jpg"), size=(50, 30))
+        with mock.patch.object(ris_lens, "uc_search", return_value=self.answer()) as upload:
+            ris_lens.search(self.image, self.out("a"))
+            ris_lens.search(other, self.out("b"))
+        self.assertEqual(upload.call_count, 2)
+
+    def test_only_an_answer_with_results_is_kept(self):
+        for reply in ({"status": "captcha", "engine": "lens-uc", "note": "left alone"},
+                      {"status": "error", "engine": "lens-uc", "error": "browser closed"},
+                      self.answer(rows=[]),  # a page that never rendered its tiles
+                      self.answer(rows=self.rows(29))):  # one cut off while loading
+            with self.subTest(reply["status"], rows=len(reply.get("rows") or ())), \
+                    mock.patch.object(ris_lens, "uc_search", return_value=reply) as upload:
+                ris_lens.search(self.image, self.out("a"))
+                self.assertNotIn("cached", ris_lens.search(self.image, self.out("b")))
+                self.assertEqual(upload.call_count, 2)
+
+    def test_an_unreadable_saved_answer_is_asked_again(self):
+        with mock.patch.object(ris_lens, "uc_search", return_value=self.answer()) as upload:
+            ris_lens.search(self.image, self.out("a"))
+            (name,) = os.listdir(ris_lens.LENS_CACHE)
+            with open(os.path.join(ris_lens.LENS_CACHE, name), "w") as handle:
+                handle.write('{"status": "o')
+            self.assertEqual(ris_lens.search(self.image, self.out("b"))["status"], "ok")
+        self.assertEqual(upload.call_count, 2)
+
+    def test_an_answer_that_cannot_be_kept_still_counts(self):
+        blocked = os.path.join(self.tmp.name, "a_file")
+        open(blocked, "w").close()  # a file where the folder should be
+        with mock.patch.object(ris_lens, "LENS_CACHE", blocked), \
+                mock.patch.object(ris_lens, "uc_search", return_value=self.answer()):
+            result = ris_lens.search(self.image, self.out("a"))
+        self.assertEqual((result["status"], len(result["rows"])), ("ok", 30))
+
+    def test_a_vision_key_is_not_answered_with_a_lens_page(self):
+        with mock.patch.object(ris_lens, "uc_search", return_value=self.answer()), \
+                mock.patch.object(ris_lens, "vision_search",
+                                  return_value=self.answer("vision")) as vision:
+            ris_lens.search(self.image, self.out("a"))
+            self.assertEqual(ris_lens.search(self.image, self.out("b"), key="K")["engine"],
+                             "vision")
+        vision.assert_called_once()
+
+    def test_a_short_vision_answer_is_a_whole_one(self):
+        with mock.patch.object(ris_lens, "vision_search",
+                               return_value=self.answer("vision", rows=self.rows(1))) as vision:
+            for folder in ("a", "b"):
+                ris_lens.search(self.image, self.out(folder), key="K")
+        vision.assert_called_once()
+
+    def test_wait_asks_again_whatever_the_route(self):
+        for route, key, bridge in (("vision_search", "K", "py.exe"), ("uc_search", "", None),
+                                   ("chrome_search", "", "py.exe")):
+            with self.subTest(route), \
+                    mock.patch.object(ris_lens, "bridge_python", return_value=bridge), \
+                    mock.patch.object(ris_lens, route,
+                                      return_value=self.answer(route)) as upload:
+                for folder in ("a", "b"):
+                    result = ris_lens.search(self.image, self.out(folder), key=key, wait=120)
+                self.assertEqual((upload.call_count, "cached" in result), (2, False))
+
+    def test_a_saved_answer_needs_no_chrome_and_no_key(self):
+        with mock.patch.object(ris_lens, "chrome_search",
+                               return_value=self.answer("lens-chrome")):
+            ris_lens.search(self.image, self.out("a"), wait=120)
+        with mock.patch.object(ris_lens, "uc_python", return_value=None):
+            self.assertEqual(ris_lens.search(self.image, self.out("b"))["status"], "ok")
+
+    def test_a_person_always_gets_a_new_search_and_it_serves_the_next_run(self):
+        with mock.patch.object(ris_lens, "uc_search", return_value=self.answer()) as upload, \
+                mock.patch.object(ris_lens, "chrome_search",
+                                  return_value=self.answer("lens-chrome")) as person:
+            ris_lens.search(self.image, self.out("a"))
+            ris_lens.search(self.image, self.out("b"), wait=120)
+            self.assertEqual(ris_lens.search(self.image, self.out("c"))["engine"],
+                             "lens-chrome")  # the captcha they solved is not wasted
+        person.assert_called_once()
+        self.assertEqual(upload.call_count, 1)
+
+    def test_the_command_dates_a_saved_answer_and_still_searches_the_lower_half(self):
+        from geochallenge import cli
+        half = self.answer(rows=[{"kind": "page", "title": "Kelmora Square shops",
+                                  "url": "https://example.org/b"}])
+        with mock.patch.object(ris_lens, "chrome_search",
+                               return_value=self.answer("lens-chrome")):
+            ris_lens.search(self.image, self.out("a"), wait=120)
+        args = cli.build_parser().parse_args(["lens", self.image, "--out", self.out("b"),
+                                              "--no-geocode"])
+        with mock.patch.object(ris_lens, "uc_search", return_value=half) as upload:
+            result, _ = cli.cmd_lens(args)
+        self.assertRegex(result["cached"], r"^\d{4}-\d\d-\d\d$")
+        self.assertEqual(result["lower_half"]["titles"], ["Kelmora Square shops"])
+        self.assertEqual(upload.call_count, 1)  # the lower half only
+
+    def test_wait_asks_again_for_the_lower_half_too(self):
+        # the photo's rows were new and its lower half's titles the first run's, unmarked
+        from geochallenge import cli
+        with mock.patch.object(ris_lens, "bridge_python", return_value=None), \
+                mock.patch.object(ris_lens, "uc_search", return_value=self.answer()) as upload:
+            for options, uploads in (([], 2), ([], 2), (["--wait", "5"], 4)):
+                cli.cmd_lens(cli.build_parser().parse_args(
+                    ["lens", self.image, "--out", self.out("a"), "--no-geocode", *options]))
+                self.assertEqual(upload.call_count, uploads, options)
 
 
 class TestLensChromeScript(unittest.TestCase):
@@ -656,6 +834,37 @@ class TestLensChromeScript(unittest.TestCase):
         with mock.patch.dict("sys.modules", {"undetected_chromedriver": self.fake_uc(chrome)}):
             driver = lens_uc_win.build_driver("profile", "drivers")
         self.assertEqual((driver, made), ("driver", [None, 145]))
+
+    def test_a_captcha_while_the_results_load_is_reported(self):
+        # as an "ok" with no rows it let `lens` upload the lower half straight after it
+        from geochallenge.providers import lens_uc_win
+        driver = mock.Mock(current_url="https://www.google.com/search?q=1")
+
+        def load(page):
+            page.current_url = "https://www.google.com/sorry/index?continue=x"
+        with mock.patch.object(lens_uc_win, "build_driver", return_value=driver), \
+                mock.patch.object(lens_uc_win, "upload", return_value=driver.current_url), \
+                mock.patch.object(lens_uc_win, "body_text", return_value=""), \
+                mock.patch.object(lens_uc_win, "results_links", return_value=[]), \
+                mock.patch.object(lens_uc_win, "wait_for_results", side_effect=load):
+            reply = lens_uc_win.search("q.jpg", "profile", "drivers")
+        self.addCleanup(lens_uc_win.DRIVER.clear)
+        self.assertEqual(reply["status"], "captcha")
+        driver.quit.assert_called_once()
+
+    def test_results_that_mention_unusual_traffic_are_no_captcha(self):
+        from geochallenge.providers import lens_uc_win
+        driver = mock.Mock(current_url="https://www.google.com/search?q=1")
+        links = [[f"https://example.org/{k}", "Unusual traffic signs"] for k in range(8)]
+        texts = iter(["Google", *["Unusual traffic signs"] * 9])  # the home page, then results
+        with mock.patch.object(lens_uc_win, "build_driver", return_value=driver), \
+                mock.patch.object(lens_uc_win, "upload", return_value=driver.current_url), \
+                mock.patch.object(lens_uc_win, "body_text", side_effect=lambda _: next(texts)), \
+                mock.patch.object(lens_uc_win, "results_links", return_value=links), \
+                mock.patch.object(lens_uc_win.time, "sleep"):
+            reply = lens_uc_win.search("q.jpg", "profile", "drivers")
+        self.addCleanup(lens_uc_win.DRIVER.clear)
+        self.assertEqual((reply["status"], reply["links"]), ("ok", links))
 
     def test_the_deadline_quits_chrome_and_still_prints_one_answer(self):
         from geochallenge.providers import lens_uc_win

@@ -11,8 +11,9 @@ Three routes, first match wins:
 With ``GOOGLE_VISION_API_KEY`` in the environment, the official
 Vision API ``WEB_DETECTION`` feature answers: Google's best-guess label, named web
 entities, the pages that use the image (with titles) and matching/similar image URLs.
-That is the information Lens shows, through a documented API (free tier: 1000
-images/month). The key is read from the environment only and never written anywhere.
+The kind of information Lens shows (not the same results: never compared here), through a
+documented API (the first 1000 images a month are free; it needs a billing account). The
+key is read from the environment only and never written anywhere.
 
 Without a key, Google answers automated uploads from this network with an "unusual
 traffic" captcha, so nothing is sent unless a person asks for it: ``--wait N`` (N > 0) on
@@ -26,6 +27,7 @@ Rows use the Yandex row shape (``title``, ``description``, ``url``) so `sites` a
 name extraction treat both engines alike.
 """
 import base64
+import datetime
 import html as _html
 import io
 import json
@@ -41,6 +43,12 @@ from ..util import CACHE_ROOT, PROJECT_ROOT
 
 VISION_URL = "https://vision.googleapis.com/v1/images:annotate"
 MAX_SIDE = 1600  # Vision request size stays far under the 10 MB JSON limit
+# Google's answers, by photo: a rerun uploads nothing (5 of the first 23 uploads were
+# repeats, one of them the 8th in two hours, which met a captcha). Not cache_dir: a
+# benchmark run's own cache starts empty. No expiry: `--wait` or deleting the file asks
+# Google again
+LENS_CACHE = os.path.join(CACHE_ROOT, "lens_answers")
+LENS_ROWS_MIN = 30  # a whole Lens page had 60 to 95 rows (16 pages, 2026-12-18)
 _TAGS = re.compile(r"<[^>]+>")
 
 
@@ -241,9 +249,18 @@ def unavailable(image, out_dir, bridge):
     return {"status": "unavailable",
             "note": "no GOOGLE_VISION_API_KEY, nothing sent to Google: set it (Cloud Vision "
                     "Web Detection), or on WSL run `bash setup.sh --lens-uc` (Lens in your "
-                    "Chrome, no captcha so far), or " + ("" if bridge else "run `bash "
+                    "Chrome; it can meet a captcha), or " + ("" if bridge else "run `bash "
                                                         "setup.sh --lens-chrome`, then ")
                     + f"run `{again}` and solve Google's captcha in the Chrome window"}
+
+
+def _saved_answer(path):
+    """An earlier answer for the same photo, or None."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
 
 
 def search(image, out_dir, key=None, wait=0):
@@ -252,24 +269,40 @@ def search(image, out_dir, key=None, wait=0):
     Cloud Vision with a key. Without one, the Playwright Chrome when a person asked for it
     (``wait`` > 0, WSL + .cache/venv_win), else the Lens Chrome (.cache/venv_lens_win);
     with neither, status unavailable at once, with no browser, no upload and no file
-    written (an earlier lens.json stays)."""
+    written (an earlier lens.json stays).
+
+    A whole answer is kept in LENS_CACHE under the photo's digest: the next search of the
+    same photo returns it with its date (``cached``) and uploads nothing, on either Chrome
+    route or with none left. ``wait`` > 0 always asks Google again."""
+    from ..util import file_digest, write_json_atomic
     key = key if key is not None else api_key()
+    digest = file_digest(image)  # sites skips other photos' files
+    saved = os.path.join(LENS_CACHE, f"{'vision' if key else 'lens'}_{digest}.json")
+    result = None if wait > 0 else _saved_answer(saved)
     bridge = None if key else bridge_python()
-    lens_chrome = None if key or (wait > 0 and bridge) else uc_python()
-    if not key and not (wait > 0 and bridge) and not lens_chrome:
+    person = wait > 0 and bool(bridge)
+    lens_chrome = None if key or person else uc_python()
+    if result is None and not (key or person or lens_chrome):
         return unavailable(image, out_dir, bridge)
     os.makedirs(out_dir, exist_ok=True)
-    if key:
-        result = vision_search(image, key)
-    elif wait > 0 and bridge:
-        result = chrome_search(image, out_dir, wait=wait, python=bridge)
-    else:
-        result = uc_search(image, out_dir, python=lens_chrome)
-    from ..util import file_digest, write_json_atomic
-    try:
-        result = {**result, "image_sha1": file_digest(image)}  # sites skips other photos'
-    except OSError:
-        pass
+    if result is None:
+        if key:
+            result = vision_search(image, key)
+        elif person:
+            result = chrome_search(image, out_dir, wait=wait, python=bridge)
+        else:
+            result = uc_search(image, out_dir, python=lens_chrome)
+        result = {**result, "image_sha1": digest}
+        # never a captcha, an error or a Lens page cut off while loading
+        whole = 1 if key else LENS_ROWS_MIN
+        if result["status"] == "ok" and len(result.get("rows") or ()) >= whole:
+            try:
+                os.makedirs(LENS_CACHE, exist_ok=True)
+                write_json_atomic(saved, {**result, "page": None,  # a path in this OUT
+                                          "cached": datetime.date.today().isoformat()},
+                                  ensure_ascii=False)
+            except OSError:
+                pass  # the answer stands without its copy
     path = os.path.join(out_dir, "lens.json")
     write_json_atomic(path, result, ensure_ascii=False)
     return {**result, "json": path}
