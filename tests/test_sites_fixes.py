@@ -128,15 +128,24 @@ class TestGeocodeFailuresNotCached(unittest.TestCase):
                       for limit in (1, 5)]
         self.assertEqual(counts, [1, 2])
 
-    def test_wikidata_and_commons_failures_are_not_cached(self):
-        for reply in (RuntimeError("timeout"), {"error": {"code": "ratelimited"}}):
-            kwargs = ({"side_effect": reply} if isinstance(reply, Exception)
-                      else {"return_value": reply})
-            with mock.patch.object(util, "polite_json", **kwargs):
-                self.assertEqual(sites_mod.wikidata_coords("Testfield", cache=self.cache), [])
-                self.assertEqual(sites_mod.commons_coords("File:X.jpg", cache=self.cache), [])
-            self.assertIsNone(self.cache.get("wikidata:Testfield"))
-            self.assertIsNone(self.cache.get("commons:File:X.jpg"))
+    def test_a_lookup_without_an_answer_is_noted_and_not_cached(self):
+        # `sites` confirms nothing then, and a command names the service that was silent
+        from geochallenge.providers import photon
+        refused, timeout = {"error": {"code": "ratelimited"}}, RuntimeError("timeout")
+        for service, lookup, replies in (
+                ("Nominatim", sites_mod.geocode, [refused]),
+                ("Nominatim", sites_mod.geocode, [timeout]),
+                ("Wikidata", sites_mod.wikidata_coords, [refused]),
+                ("Wikidata", sites_mod.wikidata_coords, [{"search": [{"id": "Q1"}]}, refused]),
+                ("Wikidata", sites_mod.wikidata_coords, [timeout]),
+                ("Wikimedia Commons", sites_mod.commons_coords, [refused]),
+                ("Wikimedia Commons", sites_mod.commons_coords, [timeout]),
+                ("Photon", photon.search, [refused]),
+                ("Photon", photon.search, [timeout])):
+            with mock.patch.object(util, "polite_json", side_effect=replies), \
+                    mock.patch.object(util, "unanswered", []) as noted:
+                self.assertEqual(lookup("Testfield", cache=self.cache), [])
+            self.assertEqual((noted, self.cache.data), ([service], {}))
 
     def test_geocode_name_recovers_after_a_failure(self):
         with mock.patch.object(util, "polite_json", side_effect=RuntimeError("429")):
