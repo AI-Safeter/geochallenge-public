@@ -77,7 +77,7 @@ def _site(index, name, lat, lon):
 
 
 class TestCorridorVerdict(unittest.TestCase):
-    def _run(self, accepted_sites, weak_sites=(), extra=()):
+    def _run(self, accepted_sites, weak_sites=(), extra=(), on_train=()):
         sites = [_site(0, "Halt A", 49.42, 14.37), _site(1, "Halt B", 49.45, 14.27)]
         sites += list(extra)
 
@@ -85,8 +85,14 @@ class TestCorridorVerdict(unittest.TestCase):
             return [{"title": f"File:{lat}_{k}.jpg", "url": f"https://x/{lat}_{k}.jpg",
                      "lat": None, "lon": None} for k in range(3)]
 
+        refused = set()
+
         def verify(query, ref, session=None, diagnostics=True):
             site = int(os.path.basename(ref)[:3])
+            if site in on_train and site not in refused:  # its first photo
+                refused.add(site)
+                return {"same_place": False, "frac50": 0.008, "band": "vehicle",
+                        "reasons": ["97% of the points lie on a vehicle"]}
             ok = site in accepted_sites
             frac = 0.008 if ok else (0.002 if site in weak_sites else 0.0)
             return {"same_place": ok, "frac50": frac, "reasons": []}
@@ -121,6 +127,11 @@ class TestCorridorVerdict(unittest.TestCase):
         result = self._run({0}, weak_sites={1})
         self.assertEqual(result["verdict"], "AMBIGUOUS")
         self.assertEqual([r["site"] for r in result["rivals"]], ["Halt B"])
+
+    def test_a_photo_refused_for_its_train_was_scored(self):
+        result = self._run({0}, on_train={0})
+        self.assertEqual((result["verdict"], result["found"]["accepted"]), ("FOUND", 2))
+        self.assertEqual(self._run({0}, on_train={1})["verdict"], "AMBIGUOUS")
 
     def test_same_halt_mapped_twice_is_not_a_rival(self):
         twin = _site(2, "Halt A platform", 49.4205, 14.3705)  # ~60 m away

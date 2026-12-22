@@ -612,6 +612,8 @@ def format_table(rows, summary, errors=()):
         same = ("err" if row.get("verify_error") else
                 {True: "yes", False: "no"}.get(row.get("same_place"), "-"))
         text = _shorten(row.get("text"))
+        if row.get("band") == "vehicle":  # a strong match, refused by verify_pair
+            text = f"(on a vehicle) {text}"
         if row.get("place"):
             text += f" -> {row['place']['lat']:.4f},{row['place']['lon']:.4f}"
             if not row["place"].get("with_city"):

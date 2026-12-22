@@ -358,6 +358,13 @@ class TestMatchRows(unittest.TestCase):
         ris_rows.resolve_rows(pair, geocoder)
         self.assertEqual([lead["rows"] for lead in ris_rows.leads_from(pair)], [[1, 2]])
 
+    def test_a_match_refused_for_its_vehicle_says_so_in_the_table(self):
+        row = {"row": 1, "file": "f", "domain": "example.org", "text": "A bus",
+               "frac50": 0.05, "same_place": False}
+        self.assertIn("no   (on a vehicle) A bus",
+                      ris_rows.format_table([dict(row, band="vehicle")], "s"))
+        self.assertIn("no   A bus", ris_rows.format_table([dict(row, band="weak")], "s"))
+
     def test_junk_text_of_the_best_row_cannot_spend_the_budget(self):
         calls = []
         rows = [{"row": 1, "same_place": True, "score": 0.3,

@@ -177,12 +177,26 @@ class TestSitesRivalErrors(unittest.TestCase):
         self.assertNotIn("rival_errors", sites[0])
         self.assertIn("*", sites_mod.format_table(sites))
 
+    def test_a_rival_refused_for_its_bus_still_blocks_the_marker(self):
+        def verify(query, image, session=None, **_kw):
+            if image.startswith("win"):
+                return failing_verify(query, image)
+            return {"same_place": False, "frac50": 0.02, "band": "vehicle",
+                    "reasons": ["97% of the points lie on a vehicle"]}
+        sites = self.sites()
+        with mock.patch("geochallenge.clues.verify.verify_pair", verify):
+            sites_mod.verify_sites("q.jpg", sites, session=object())
+        self.assertFalse(sites[0]["verified"])
+        self.assertNotIn("rival_errors", sites[0])  # it was scored
+
     def test_verify_failed_tells_errors_from_non_matches(self):
         from geochallenge.clues.verify import verify_failed
         self.assertTrue(verify_failed(failing_verify("q", "r")))
         self.assertTrue(verify_failed({"same_place": False, "reasons": ["unreadable file"]}))
         for reason in ("low confident-certainty fraction", "diffuse match: foliage"):
             self.assertFalse(verify_failed({"same_place": False, "reasons": [reason]}))
+        self.assertFalse(verify_failed({"same_place": False, "band": "vehicle",
+                                        "reasons": ["97% of the points lie on a vehicle"]}))
         self.assertFalse(verify_failed({"same_place": True, "reasons": ["segment error"]}))
         self.assertFalse(verify_failed({"same_place": False}))
 

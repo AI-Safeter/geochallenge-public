@@ -151,10 +151,10 @@ def find(lat, lon, radius_m=500, spacing_m=150.0):
 def check(image, panos, matcher=None, verifier=None):
     """The query photo against the views of ``panos`` (each with ``views``, cut_views
     rows): {rows, leads, errors}. A row is a sphere with its best view; the best views of
-    the VERIFY_MAX best spheres above noise go to verify_pair, and a pass is a lead at the
-    sphere's recorded position. ``matcher(query, paths)`` gives match rows (or an error
-    dict), ``verifier(query, path)`` a verify_pair outcome; the defaults share one
-    MatchSession."""
+    the VERIFY_MAX best spheres above noise go to verify_pair (a view refused for a vehicle
+    hands over to the sphere's next one), and a pass is a lead at the sphere's recorded
+    position. ``matcher(query, paths)`` gives match rows (or an error dict),
+    ``verifier(query, path)`` a verify_pair outcome; the defaults share one MatchSession."""
     from ..clues.verify import verify_failed
     from ..clues.vmatch import FRAC50_NEGATIVE_MAX
     sphere_of = {view["file"]: pano for pano in panos for view in pano.get("views") or []}
@@ -184,9 +184,11 @@ def check(image, panos, matcher=None, verifier=None):
             return {"rows": [], "leads": [], "errors": [error]}
         # shortcut: all views share the dense matcher's top-K slots, so one sphere's
         # neighbouring views can crowd out others; cap views per sphere if that shows
-        best = {}
+        best, views = {}, {}
         for found in ranked:  # best first: a sphere's first row is its best view
             pano = sphere_of.get(found.get("image"))
+            if pano and (found.get("frac50") or 0) > FRAC50_NEGATIVE_MAX:
+                views.setdefault(pano["id"], []).append(found)
             if pano and pano["id"] not in best:
                 best[pano["id"]] = {"id": pano["id"], "lat": round(pano["lat"], 6),
                                     "lon": round(pano["lon"], 6),
@@ -197,16 +199,21 @@ def check(image, panos, matcher=None, verifier=None):
         errors = []
         for row in [row for row in rows
                     if (row["frac50"] or 0) > FRAC50_NEGATIVE_MAX][:VERIFY_MAX]:
-            try:
-                outcome = verifier(image, row["view"]) or {}
-            except Exception as exc:
-                outcome = {"reasons": [f"{type(exc).__name__}: {exc}"]}
+            for found in views[row["id"]]:
+                try:
+                    outcome = verifier(image, found["image"]) or {}
+                except Exception as exc:
+                    outcome = {"reasons": [f"{type(exc).__name__}: {exc}"]}
+                row.setdefault("band", outcome.get("band"))  # of the best view
+                if outcome.get("band") != "vehicle":  # refused for its bus: try the next view
+                    break
+            if outcome.get("same_place"):
+                row.update(view=found["image"], frac50=found["frac50"], band=outcome.get("band"))
             if verify_failed(outcome):  # nothing was scored: unknown, never a "no"
                 row["same_place"] = None
                 errors.append(f"verify sphere {row['id']}: {outcome['reasons'][0]}"[:200])
                 continue
             row["same_place"] = bool(outcome.get("same_place"))
-            row["band"] = outcome.get("band")
     finally:
         if session is not None:
             session.close()

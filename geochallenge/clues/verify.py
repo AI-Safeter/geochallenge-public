@@ -2,7 +2,9 @@
 
 The decision is the dense matcher's ``frac50`` (the fraction of the query-side
 certainty map above 0.5) against FRAC50_THRESHOLD, with the frac90 gate that
-rejects diffuse foliage matches. The other numbers are diagnostics only:
+rejects diffuse foliage matches and :func:`vehicle_share`, which rejects matches
+on a vehicle: the same type stands at many places. The other numbers are
+diagnostics only:
 
 1. semantic structure masking - a pretrained SegFormer (ADE20k) keeps only
    matches on buildings, walls, poles, signs, fences and rock;
@@ -23,6 +25,19 @@ STRUCTURE_NAMES = {
     "flagpole", "rock", "mountain", "hill", "bluff", "grandstand", "stairs",
     "stairway", "windowpane", "door", "awning", "canopy", "base", "box",
 }
+# the segmenter has no class for trains: it mostly calls them truck or bus, sometimes
+# building, so a wrong match on a train can stay below the limit
+VEHICLE_NAMES = {"car", "bus", "truck", "van", "airplane", "boat", "ship", "minibike",
+                 "bicycle"}
+# of the points the worker returns (the 4000 surest): 0.59 to 1.0 in the wrong matches of one
+# vehicle type at two places (56 photo pairs); one wrong match on a train has 0.40 and still
+# passes (2026-12-22). Blind test (2026-12-23): 0.67 to 1.0 in all 53 photo pairs of new
+# types that matched; none of 78 right pairs of city streets refused
+VEHICLE_SHARE_MAX = 0.5
+# median distance between a point's positions in the two frames (1 is half a frame): at most
+# 0.0003 in 33 photos and their own copies, at least 0.047 in the wrong matches above; chosen
+# on these numbers, after the blind test
+COPY_SHIFT_MAX = 0.01
 GRID_COLS, GRID_ROWS = 8, 6
 DEGENERATE_R2 = 0.98
 
@@ -44,6 +59,31 @@ def class_at(segment, x, y):
     col = min(grid_w - 1, max(0, int(x / segment["width"] * grid_w)))
     row = min(grid_h - 1, max(0, int(y / segment["height"] * grid_h)))
     return segment["classes"][row * grid_w + col]
+
+
+def same_picture(points):
+    """True for a photo and its own copy at any size (not a cropped one): most matched points
+    lie at the same spot of both frames."""
+    from statistics import median
+    return median(max(abs(x - ref_x), abs(y - ref_y))
+                  for x, y, ref_x, ref_y in points) < COPY_SHIFT_MAX
+
+
+def vehicle_share(points, segments, query, ref):
+    """Share of the matched points on a vehicle, in the picture where it is higher; None
+    when a picture has no segmentation."""
+    pictures = {entry["image"]: entry for entry in segments.get("results") or []
+                if not entry.get("error")}
+    if query not in pictures or ref not in pictures:
+        return None
+    vehicles = {index for index, name in enumerate(segments.get("class_names") or [])
+                if str(name).strip().lower() in VEHICLE_NAMES}
+
+    def share(picture, x, y):
+        return sum(class_at(picture, (point[x] + 1) / 2 * picture["width"],
+                            (point[y] + 1) / 2 * picture["height"]) in vehicles
+                   for point in points) / len(points)
+    return max(share(pictures[query], 0, 1), share(pictures[ref], 2, 3))
 
 
 def structure_cells(points, width, height, grid=(GRID_COLS, GRID_ROWS)):
@@ -101,10 +141,12 @@ def verify_failed(outcome):
     """True when verify_pair could not score the pair (worker stopped, unreadable file).
 
     Such an outcome comes back as a noise-band non-match with frac50 0, but nothing was
-    scored: a rival checked this way is unscored, never a rival "at noise level"."""
+    scored: a rival checked this way is unscored, never a rival "at noise level". A match
+    refused for its vehicle was scored."""
     reasons = (outcome or {}).get("reasons") or []
-    return bool(reasons) and not outcome.get("same_place") and not str(
-        reasons[0]).startswith(("low confident", "diffuse match"))
+    return (bool(reasons) and not outcome.get("same_place")
+            and outcome.get("band") != "vehicle"
+            and not str(reasons[0]).startswith(("low confident", "diffuse match")))
 
 
 def verify_pair(query, ref, session=None, diagnostics=True):
@@ -112,9 +154,11 @@ def verify_pair(query, ref, session=None, diagnostics=True):
 
     The decision is the reference signal: ``frac50``, the fraction of the
     query-side certainty map above 0.5, must reach FRAC50_THRESHOLD (3x the
-    measured negative maximum). Returns {"same_place", "score", "frac50",
-    "frac90", "band", "reasons", "components"}; the geometric and structure
-    components are diagnostics only. ``session`` is an optional MatchSession
+    measured negative maximum), and less than VEHICLE_SHARE_MAX of the surest
+    matched points may lie on a vehicle, unless REF is a copy of the photo.
+    Returns {"same_place", "score", "frac50", "frac90", "band", "reasons",
+    "components"}; the geometric and structure components are diagnostics
+    only. ``session`` is an optional MatchSession
     reused across pairs (only if it was loaded with the same query).
     """
     if session is not None and getattr(session, "query", None) != query:
@@ -127,7 +171,11 @@ def verify_pair(query, ref, session=None, diagnostics=True):
         session = MatchSession(query)
     try:
         dense = session.roma([ref])
-        segments = session.segment([query, ref]) if diagnostics else None
+        row = _row_for(dense.get("results") or [], ref) or {}
+        passes = (float(row.get("certainty_fraction") or 0.0) >= FRAC50_THRESHOLD
+                  and sharp(row.get("certainty_frac90")))
+        segments = (session.segment([query, ref])
+                    if diagnostics or passes and row.get("points") else None)
         second = session.score([ref]) if diagnostics else None
     finally:
         if own:
@@ -157,6 +205,14 @@ def verify_pair(query, ref, session=None, diagnostics=True):
     else:
         band = "same" if same else ("weak" if frac50 > FRAC50_NEGATIVE_MAX else "noise")
         reasons = [] if same else ["low confident-certainty fraction"]
+    if same and row.get("points") and not same_picture(row["points"]):
+        share = vehicle_share(row["points"], segments, query, ref)
+        if share is None:
+            reasons = [f"vehicles not checked: {segments.get('error') or 'no segmentation'}"]
+        elif share >= VEHICLE_SHARE_MAX:
+            same, band = False, "vehicle"
+            reasons = [f"{share:.0%} of the surest matched points lie on a vehicle, and the same "
+                       "type stands at many places; not a same-place match"]
     components = {"certainty_fraction": frac50, "certainty_frac90": frac90,
                   "certainty_fraction_masked": row.get("certainty_fraction_masked"),
                   "certainty_fraction_fixed": row.get("certainty_fraction_fixed"),

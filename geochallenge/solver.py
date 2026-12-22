@@ -200,9 +200,9 @@ def gate_ranking(ranking, margin_ratio=MARGIN_RATIO,
     """Set FOUND/LEAD/NONE from visual evidence only.
 
     The sky prior is deliberately absent: it is measured to be unreliable and
-    may never veto a visual match. Rank 1 is FOUND when verify_pair accepts the
-    top view and a neighbouring view (frac50 >= threshold on both) and it beats
-    the best row more than 60 m away by ``margin_ratio``. Other rows are NONE.
+    may never veto a visual match. Rank 1 is FOUND when the top view and a
+    neighbouring view both match (frac50 >= threshold) and it beats the best row
+    more than 60 m away by ``margin_ratio``. Other rows are NONE.
     """
     if not ranking:
         return ranking

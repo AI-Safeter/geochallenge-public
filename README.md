@@ -37,8 +37,15 @@ machine-readable, so an agent can reason over it and a human can double-check it
   labelled negative pairs, in-sample, 144/160 positives accepted; the calibration pairs are
   not shipped). The frac90 part rejects foliage-only matches, which reach frac50 0.01 with no
   near-certain match.
-  Known limit: photos that show the same type of vehicle can match wherever they were
-  taken (100 of 254 pairs of one bus, train or plane type more than 10 km apart did).
+  Two photos of one type of bus, train or plane can match on the vehicle, wherever they were
+  taken. A model therefore labels the parts of both pictures, and a match whose surest points
+  lie mostly on a vehicle is refused. In a blind test this refused all 53 photo pairs of one
+  type at two places that matched (of 319), and none of 78 right pairs (one street spot in
+  Street View at two dates). A photo and its own uncropped copy pass (added after that test).
+  Known limits: the model has no label for trains, so a wrong match on a train can still
+  pass; a right match is lost when the vehicle is the place (a museum ship), in 8 of 33
+  cropped copies of vehicle photos, and perhaps when one type stands in both photos of a
+  station (not tested). `solve`, `scan` and `match` have no such check.
   Mountain-skyline search (`terrain-locate`, Crestline).
 - **Street View**: `pano` (is there official coverage near a point), `streetview`
   (save a panorama's views to look at), `scan` (rank candidate 0.12-degree tiles by how

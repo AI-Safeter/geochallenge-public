@@ -764,7 +764,8 @@ def corridor(image, clue=None, kinds=("railway=halt", "railway=station"), countr
                 "verified site more than 1 km away stays at noise level (no accepted "
                 "reference, frac50 <= the negative maximum, diffuse matches included); "
                 "accepted = frac50 >= 0.003 with near-certain matches "
-                "(frac90 > 0); reference images are Wikimedia Commons files "
+                "(frac90 > 0) that do not lie mostly on a vehicle; "
+                "reference images are Wikimedia Commons files "
                 "(license/artist when Commons returns them)",
     }
     with open(os.path.join(out, "corridor.json"), "w", encoding="utf-8") as handle:

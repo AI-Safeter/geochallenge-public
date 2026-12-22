@@ -197,6 +197,27 @@ class TestCheck(unittest.TestCase):
         self.assertEqual([(lead["id"], lead["lat"], lead["lon"], lead["view"])
                           for lead in result["leads"]], [("A", 1.0, 2.0, "/v/A_1.jpg")])
 
+    def test_a_view_refused_for_its_bus_does_not_hide_the_next_one(self):
+        ranked = [{"image": f"/v/A_{k}.jpg", "frac50": frac50}
+                  for k, frac50 in enumerate((0.05, 0.03, NOISE))]
+        refused = {"same_place": False, "band": "vehicle",
+                   "reasons": ["97% of the points lie on a vehicle"]}
+        passed = {"same_place": True, "band": "same"}
+        weak = {"same_place": False, "band": "weak", "reasons": ["low confident fraction"]}
+        best = ("/v/A_0.jpg", 0.05, "vehicle")  # what the row shows unless another view passes
+        for outcomes, shown, leads in (
+                ([refused, passed], ("/v/A_1.jpg", 0.03, "same"), ["/v/A_1.jpg"]),
+                ([refused, weak], best, []),
+                ([refused, refused, passed], best, [])):  # A_2 is at noise level: never asked
+            def verifier(_query, path, outcomes=outcomes):
+                return outcomes[int(path[-5])]
+            result = photospheres.check("q.jpg", [sphere("A", 1.0, views=3)],
+                                        matcher=lambda _q, _paths: ranked, verifier=verifier)
+            self.assertEqual([lead["view"] for lead in result["leads"]], leads)
+            row = result["rows"][0]
+            self.assertEqual((row["view"], row["frac50"], row["band"]), shown)
+            self.assertEqual((row["same_place"], result["errors"]), (bool(leads), []))
+
     def test_only_the_best_three_spheres_are_verified(self):
         panos = [sphere(name, 1.0) for name in "ABCD"]
         ranked = [{"image": f"/v/{name}_0.jpg", "frac50": 0.05 - n / 100, "verdict": "weak"}
@@ -265,7 +286,9 @@ class TestCommand(unittest.TestCase):
         def check(_image, rows, **_kw):
             seen["ids"] = [row["id"] for row in rows]
             return {"rows": [{"id": "P0", "lat": 1.0, "lon": 2.0, "view": "/v.jpg",
-                              "frac50": 0.04, "same_place": True}],
+                              "frac50": 0.04, "same_place": True, "band": "same"},
+                             {"id": "P3", "lat": 1.0, "lon": 2.0, "view": "/w.jpg",
+                              "frac50": 0.03, "same_place": False, "band": "vehicle"}],
                     "leads": [{"id": "P0", "lat": 1.0, "lon": 2.0}], "errors": []}
         out = self.out = tempfile.mkdtemp()
         if image:
@@ -286,6 +309,8 @@ class TestCommand(unittest.TestCase):
                          ["P0"] + [f"P{n}" for n in range(3, photospheres.SPHERES_MAX)])
         self.assertEqual(result["leads"], [{"id": "P0", "lat": 1.0, "lon": 2.0}])
         self.assertNotIn("rows", result)  # the table lists them: the brain reads less
+        self.assertIn("frac50 0.04 same yes view /v.jpg", result["table"])
+        self.assertIn("frac50 0.03 same no (on a vehicle) view /w.jpg", result["table"])
         self.assertNotIn('"views"', json.dumps(result))
         errors = " ".join(result["errors"])
         self.assertIn("2 sphere lookups got no answer", result["table"].splitlines()[0])

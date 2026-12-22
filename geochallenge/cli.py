@@ -214,7 +214,9 @@ def cmd_verify(args):
                               "band": result.get("band"), "same_place": result.get("same_place")})
         finally:
             session.close()
-        best = max(table, key=lambda row: row.get("frac50") or 0) if table else {}
+        # a view refused for its bus or train must not hide one that matches
+        best = max(table, key=lambda row: (bool(row["same_place"]), row.get("frac50") or 0),
+                   default={})
         return {"query": args.query, "pano": args.ref_pano,
                 "position": [pano["lat"], pano["lon"]], "best": best, "views": table}, None
     images, error = local_images([args.query, args.reference])
@@ -1420,7 +1422,9 @@ def cmd_photospheres(args):
     for row in checked["rows"][:5]:
         same = {True: "yes", False: "no"}.get(row.get("same_place"), "-")
         lines.append(f"sphere {row['id']} {row['lat']:.6f},{row['lon']:.6f} {row.get('date')} "
-                     f"frac50 {row['frac50']} same {same} view {row['view']}")
+                     f"frac50 {row['frac50']} same {same}"
+                     f"{' (on a vehicle)' if row.get('band') == 'vehicle' else ''} "
+                     f"view {row['view']}")
     return {**result, "checked": len(rows), "table": "\n".join(lines),
             "errors": errors + checked["errors"], "leads": checked["leads"]}, None
 
