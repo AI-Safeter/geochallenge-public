@@ -35,7 +35,7 @@ VEHICLE_NAMES = {"car", "bus", "truck", "van", "airplane", "boat", "ship", "mini
 # types that matched; none of 78 right pairs of city streets refused
 VEHICLE_SHARE_MAX = 0.5
 # median distance between a point's positions in the two frames (1 is half a frame): at most
-# 0.0003 in 33 photos and their own copies, at least 0.047 in the wrong matches above; chosen
+# 0.0003 in 33 photos and their own copies, at least 0.054 in the wrong matches above; chosen
 # on these numbers, after the blind test
 COPY_SHIFT_MAX = 0.01
 GRID_COLS, GRID_ROWS = 8, 6
@@ -65,6 +65,8 @@ def same_picture(points):
     """True for a photo and its own copy at any size (not a cropped one): most matched points
     lie at the same spot of both frames."""
     from statistics import median
+    # shortcut: two dashcam photos that share little but the car's own bonnet count as a copy
+    # too; ask for matches all over the frame if that shows
     return median(max(abs(x - ref_x), abs(y - ref_y))
                   for x, y, ref_x, ref_y in points) < COPY_SHIFT_MAX
 

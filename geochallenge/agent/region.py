@@ -282,13 +282,16 @@ def _rows_from(command, result):
                 # no reference photo of it resembled the query at all (or it had none):
                 # a junk page title ("Motion Picture Home"), not a region vote
                 continue
+            checks = site.get("verify") or []
+            refused = bool(checks) and not any(  # verify_pair accepted no photo of it
+                check.get("same_place") or check.get("matcher_error") for check in checks)
             if country:
                 # weight grows with how many RIS rows name the same place
                 weight = min(0.2 + 0.1 * float(site.get("support") or 0), 1.0)
                 rows.append({"source": "sites", "country": country,
                              "weight": round(weight, 2),
                              "lat": site.get("lat"), "lon": site.get("lon"),
-                             "site": site.get("name"), "score": site.get("best")})
+                             "site": site.get("name"), "score": best, "refused": refused})
     elif name == "plate":
         for candidate in (data.get("candidates") or [])[:5]:
             if candidate.get("country"):
@@ -373,6 +376,7 @@ def consensus(rows):
             if entry["site_score"] is None or (row.get("score") or 0) > entry["site_score"]:
                 entry["site"] = row.get("site")
                 entry["site_score"] = row.get("score")
+                entry["site_refused"] = row.get("refused")
                 if row.get("lat") is not None:
                     entry["site_cell"] = (row["lat"], row["lon"])
 
@@ -429,7 +433,7 @@ def consensus(rows):
         if winner["site"]:
             result["site"] = winner["site"]
         # dense scores below the verify threshold are noise, not a site
-        result["radius_km"] = (RADIUS_SITE_KM if winner["site"]
+        result["radius_km"] = (RADIUS_SITE_KM if winner["site"] and not winner["site_refused"]
                                and (winner["site_score"] or 0) >= FRAC50_THRESHOLD
                                else RADIUS_COUNTRY_KM)
     else:  # no country model row and no placed multi-source country: no cell to claim

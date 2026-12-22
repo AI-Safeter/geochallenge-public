@@ -735,7 +735,9 @@ def match_rows(image, rows, out_dir, limit=ROWS, backend="auto", fetch=None, mat
     leads = leads_from(picked)
     counts = {"rows": len(picked), "downloaded": len(paths),
               "matched": sum(1 for row in picked if row.get("score") is not None),
-              "verified": sum(1 for row in picked if row.get("same_place") is not None),
+              # a match on a vehicle says nothing about the place
+              "verified": sum(1 for row in picked if row.get("same_place") is not None
+                              and row.get("band") != "vehicle"),
               "same_place": sum(1 for row in picked if row.get("same_place")),
               "geocoder_lookups": lookups}
     summary = (f"ris rows matched: {counts['downloaded']}/{counts['rows']} downloaded, "

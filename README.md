@@ -45,7 +45,8 @@ machine-readable, so an agent can reason over it and a human can double-check it
   Known limits: the model has no label for trains, so a wrong match on a train can still
   pass; a right match is lost when the vehicle is the place (a museum ship), in 8 of 33
   cropped copies of vehicle photos, and perhaps when one type stands in both photos of a
-  station (not tested). `solve`, `scan` and `match` have no such check.
+  station (not tested). If the labels cannot be computed, the match stands. `solve`, `scan`
+  and `match` have no such check.
   Mountain-skyline search (`terrain-locate`, Crestline).
 - **Street View**: `pano` (is there official coverage near a point), `streetview`
   (save a panorama's views to look at), `scan` (rank candidate 0.12-degree tiles by how

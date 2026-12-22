@@ -198,24 +198,27 @@ class TestCheck(unittest.TestCase):
                           for lead in result["leads"]], [("A", 1.0, 2.0, "/v/A_1.jpg")])
 
     def test_a_view_refused_for_its_bus_does_not_hide_the_next_one(self):
-        ranked = [{"image": f"/v/A_{k}.jpg", "frac50": frac50}
-                  for k, frac50 in enumerate((0.05, 0.03, NOISE))]
         refused = {"same_place": False, "band": "vehicle",
                    "reasons": ["97% of the points lie on a vehicle"]}
         passed = {"same_place": True, "band": "same"}
         weak = {"same_place": False, "band": "weak", "reasons": ["low confident fraction"]}
-        best = ("/v/A_0.jpg", 0.05, "vehicle")  # what the row shows unless another view passes
-        for outcomes, shown, leads in (
-                ([refused, passed], ("/v/A_1.jpg", 0.03, "same"), ["/v/A_1.jpg"]),
-                ([refused, weak], best, []),
-                ([refused, refused, passed], best, [])):  # A_2 is at noise level: never asked
+        best = ("/v/A_0.jpg", 0.05, 0, "vehicle")  # what the row shows unless another view passes
+        for third, outcomes, shown, leads in (
+                (0.02, [refused, passed], ("/v/A_1.jpg", 0.03, 1, "same"), ["/v/A_1.jpg"]),
+                (0.02, [refused, weak, passed], best, []),  # only a refusal hands over
+                (NOISE, [refused, refused, passed], best, [])):  # never asked
+            ranked = [{"image": f"/v/A_{k}.jpg", "frac50": frac50, "verdict": k}
+                      for k, frac50 in enumerate((0.05, 0.03, third))]
+
             def verifier(_query, path, outcomes=outcomes):
                 return outcomes[int(path[-5])]
             result = photospheres.check("q.jpg", [sphere("A", 1.0, views=3)],
-                                        matcher=lambda _q, _paths: ranked, verifier=verifier)
+                                        matcher=lambda _q, _paths, ranked=ranked: ranked,
+                                        verifier=verifier)
             self.assertEqual([lead["view"] for lead in result["leads"]], leads)
             row = result["rows"][0]
-            self.assertEqual((row["view"], row["frac50"], row["band"]), shown)
+            self.assertEqual(tuple(row[key] for key in ("view", "frac50", "verdict", "band")),
+                             shown)
             self.assertEqual((row["same_place"], result["errors"]), (bool(leads), []))
 
     def test_only_the_best_three_spheres_are_verified(self):

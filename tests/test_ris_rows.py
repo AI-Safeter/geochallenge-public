@@ -285,6 +285,15 @@ class TestMatchRows(unittest.TestCase):
         self.assertEqual(result["counts"]["same_place"], 3)
         self.assertIn("total", result["timings"])
 
+    def test_a_page_of_matches_on_vehicles_does_not_keep_sites_from_running(self):
+        from geochallenge.agent.loop import sites_skip_reason
+        for band, skipped in (("vehicle", False), ("diffuse", True)):
+            result, _verified = self.run_rows(verifier=lambda _q, _p, band=band: {
+                "same_place": False, "band": band, "reasons": ["diffuse match"]})
+            ris = {"status": "ok", "page": "p.html", "counts": result["counts"],
+                   "top": result["rows"]}
+            self.assertEqual(sites_skip_reason({"ris": ris}) is not None, skipped, band)
+
     def test_table_puts_same_place_rows_first(self):
         result, _verified = self.run_rows()
         lines = result["table"].splitlines()

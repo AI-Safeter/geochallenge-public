@@ -816,7 +816,7 @@ def _ris_records(result):
 
 
 def _photosphere_record(lead):
-    """A ``photosphere_lead``: a user photosphere whose best view passed verify_pair."""
+    """A ``photosphere_lead``: a user photosphere one of whose views passed verify_pair."""
     return {"kind": "photosphere_lead", "place": f"user photosphere {lead.get('id')}",
             "lat": lead.get("lat"), "lon": lead.get("lon"),
             "detail": f"photospheres: a Google Maps user photosphere ({lead.get('date')}) "

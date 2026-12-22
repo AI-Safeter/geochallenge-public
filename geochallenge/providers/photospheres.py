@@ -208,7 +208,8 @@ def check(image, panos, matcher=None, verifier=None):
                 if outcome.get("band") != "vehicle":  # refused for its bus: try the next view
                     break
             if outcome.get("same_place"):
-                row.update(view=found["image"], frac50=found["frac50"], band=outcome.get("band"))
+                row.update(view=found["image"], frac50=found["frac50"],
+                           verdict=found.get("verdict"), band=outcome.get("band"))
             if verify_failed(outcome):  # nothing was scored: unknown, never a "no"
                 row["same_place"] = None
                 errors.append(f"verify sphere {row['id']}: {outcome['reasons'][0]}"[:200])

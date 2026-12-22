@@ -7,8 +7,8 @@ sparse. This automates what `solve` boxes cannot: list the candidates, fetch pho
 and let the matcher decide.
 
 Verdict rule (same as `sites`): a site is FOUND only when >= 2 of its references pass
-verify_pair (frac50 >= FRAC50_THRESHOLD) and no other site does. Two passing sites
-(look-alike shelters) give AMBIGUOUS, which is a LEAD, never a confirmation.
+verify_pair and no other site does. Two passing sites (look-alike shelters) give
+AMBIGUOUS, which is a LEAD, never a confirmation.
 Reference coordinates come from the photo's geotag, else from the OSM feature: both are
 tool records (`coord_source` says which).
 

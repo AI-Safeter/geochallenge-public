@@ -337,6 +337,22 @@ class TestRegionShapes(AgentCase):
         self.assertEqual(region["sources"], ["country", "sites"])
         self.assertEqual(region["cell"], {"lat": 49.46, "lon": 14.77})  # the site's cell
 
+    def test_a_site_whose_photos_were_all_refused_gets_no_narrow_radius(self):
+        from geochallenge.agent.region import RADIUS_COUNTRY_KM, RADIUS_SITE_KM
+        country = [{"source": "plate", "country": canon_country("CZ"), "weight": 0.8}]
+        passed, refused = {"same_place": True}, {"same_place": False, "band": "vehicle"}
+        failed = {"same_place": False, "matcher_error": True}
+        for checks, radius in (([refused], RADIUS_COUNTRY_KM), ([], RADIUS_SITE_KM),
+                               ([refused, passed], RADIUS_SITE_KM),
+                               ([refused, failed], RADIUS_SITE_KM)):  # one photo unknown
+            # verify_sites checks the first four sites: the fifth one's score is not judged
+            sites = [dict(self.SITE, verify=checks)] + [
+                dict(self.SITE, name=f"Rival{n}", best=9.0 - n,
+                     **({"verify": [refused]} if n < 3 else {})) for n in range(4)]
+            region = consensus(country + rows_from("sites q.jpg --out o", {"sites": sites}))
+            self.assertEqual((region["site"], region["radius_km"]), (self.SITE["name"], radius),
+                             checks)
+
     def test_sites_kept_when_no_region_list_exists(self):
         region = consensus(rows_from("sites q.jpg --out o", {"sites": [self.SITE]}))
         self.assertEqual(region["rejected"], [])
