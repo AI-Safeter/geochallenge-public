@@ -166,7 +166,7 @@ default and `--pretty` indents it.
 ## Agent workflow
 
 1. **read the photo**: the prelude (`exif`, `country`, `ocr`, `ris` without
-   `--match` but verifying the Commons files among its top rows, `lens` with a Google
+   `--match` but verifying at most 3 Commons files among its top 10 rows, `lens` with a Google
    key or the Lens Chrome) runs first, in `agent` and in
    `session start`; run `sites` yourself when a ris/lens page title names a place.
 2. **narrow**: `geocode-name` (a street with a house number read in the photo:
@@ -477,8 +477,8 @@ photo, and read the result titles and Google's page text (its AI overview includ
 Plain automated Chrome met Google's captcha on our network at once; this route met it
 after 15 uploads in 11 minutes, and on another day on the 8th (Dec 2026). It goes against
 Google's terms of service, and Google may block it at any time: a captcha is reported and
-left alone. An answer is kept in `.cache/lens_answers`, so the same photo is uploaded
-once (`--wait N` asks again). Without either, Google answers automated uploads
+left alone. A whole answer (30 rows or more) is kept in `.cache/lens_answers`, and that
+photo is not uploaded again (`--wait N` asks again). Without either, Google answers automated uploads
 with a captcha, so `lens` sends nothing unless you ask: on WSL run
 `bash setup.sh --lens-chrome`, then
 `lens IMAGE --out OUT/lens --wait 300` opens your installed Windows Chrome with its
