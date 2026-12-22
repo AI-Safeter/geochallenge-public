@@ -130,6 +130,11 @@ class TestBrainView(VisionCase):
         self.assertGreater(min(white), 200)
         _assert_no_metadata(self, self.view)
 
+    def test_a_missing_pillow_says_how_to_get_it(self):
+        with mock.patch.dict("sys.modules", {"PIL": None}), \
+                self.assertRaisesRegex(RuntimeError, "pip install Pillow"):
+            BrainViews(self.image, self.out)
+
     def test_unreadable_photo_fails_before_any_tool(self):
         empty = os.path.join(self.tmp, "empty.jpg")
         open(empty, "wb").close()

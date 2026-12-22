@@ -6,8 +6,10 @@ from unittest import mock
 
 from geochallenge import cli, tilesolve
 from geochallenge.agent import loop
+from geochallenge.agent.loop import time_limit
 from geochallenge.agent.registry import brain_registry, check_command
 from geochallenge.clues import deepmatch
+from geochallenge.util import haversine_km
 
 
 class Session:
@@ -192,6 +194,22 @@ class TestScan(unittest.TestCase):
         self.assertEqual(result["tiles"][0]["cell"], [43.86, 20.86])
         self.assertIn("not scanned", result["tiles"][1]["note"])
         self.assertEqual(result["best_bbox"], "43.8,20.8,43.92,20.92")
+
+    def test_a_scan_stops_before_the_runs_clock_does(self):
+        # cut by the alarm it would return nothing, not even the tiles it had ranked
+        scores = {43.86: [0.19, 0.17], 44.42: [0.09]}
+        coverage = fake_pipeline(scores)[0]
+        for limit, scanned in ((None, 2), (500, 1)):
+            now = [1000.0]
+
+            def slow_coverage(box, **kwargs):
+                if round((box[0] + box[2]) / 2, 2) == 43.86:  # only the first tile's listing
+                    now[0] += 300.0
+                return coverage(box)
+            with time_limit(limit), mock.patch("time.time", lambda: now[0]):
+                tiles = self.run_scan(["--cell", "43.86,20.86", "--cell", "44.42,20.07"], scores,
+                                      coverage=slow_coverage)["tiles"]
+            self.assertEqual(sum("top" in tile for tile in tiles), scanned, limit)
 
     def test_the_matcher_start_does_not_count_as_a_slow_tile(self):
         # a benchmark rerun (2026-12-11): a 540 s GPU wait in tile 1 skipped the other 7 tiles
@@ -487,6 +505,17 @@ class TestPointSearch(unittest.TestCase):
         self.assertTrue(all(pano["source"] == "search" for pano in panos))
         self.assertGreater(len(calls), 9)  # the probe found coverage, so the grid ran
 
+    def test_no_tile_is_asked_for_beyond_the_edge_of_the_map(self):
+        # a look at the South Pole would have listed 28 million tiles: the map ends at 85 degrees
+        for box in ((-90.0, -0.06, -89.94, 0.06), (85.2, 10.0, 85.3, 10.1),
+                    (84.9, 10.0, 89.0, 10.1), (-16.9, 179.88, -16.78, 180.0)):
+            with mock.patch.object(self.sv, "coverage_tile", return_value=[]) as tile, \
+                    mock.patch.object(self.sv, "find_official", return_value={}):
+                self.assertEqual(self.sv.coverage_panos(box), [])
+            self.assertLess(tile.call_count, 30000, box)
+            for x, y in (call.args[:2] for call in tile.call_args_list):
+                self.assertTrue(0 <= x < 2 ** 17 and 0 <= y < 2 ** 17, box)
+
     def test_a_search_keeps_each_reply_s_neighbours_inside_the_box(self):
         box = (13.40, 104.64, 13.42, 104.66)
 
@@ -618,13 +647,21 @@ class TestStreetviewViews(unittest.TestCase):
 class TestScanArea(unittest.TestCase):
     """--area covers a small island with 0.12-degree tiles instead of chosen cells."""
 
-    def test_an_island_sized_box_is_tiled_row_by_row(self):
+    def test_an_island_sized_box_is_tiled(self):
         cells, error = cli.area_cells("13.24,104.62,13.66,104.96")
         self.assertIsNone(error)
         self.assertEqual(len(cells), 4 * 3)  # 0.42 x 0.34 degrees
-        self.assertEqual(cells[0], (13.27, 104.67))
+        self.assertIn((13.27, 104.67), cells)
         lats = sorted({lat for lat, _ in cells})
         self.assertAlmostEqual(lats[1] - lats[0], 0.12, places=6)
+
+    def test_the_tiles_nearest_the_middle_come_first(self):
+        # one run scans 16 tiles: a box around a likely spot must not start in its corner
+        cells, _ = cli.area_cells("47.8752,11.2634,48.3248,11.9366")
+        self.assertEqual(len(cells), 4 * 6)
+        away = [round(haversine_km(48.1, 11.6, *cell), 6) for cell in cells]
+        self.assertEqual(away, sorted(away))
+        self.assertLess(max(away[:4]), 9)
 
     def test_a_box_needing_too_many_tiles_is_refused(self):
         _cells, error = cli.area_cells("10,10,13,13")  # 25 x 25 tiles

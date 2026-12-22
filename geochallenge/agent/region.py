@@ -1,13 +1,13 @@
 """Region evidence: turn tool results into one country table.
 
 A LEAD must be the consensus of what the tools say about the region, not one
-geocoded string. Sources are the StreetCLIP country table (the only model
-source), the candidate sites, plate/vocabulary hints and the clue tables
+geocoded string. Sources are the first look (estimate.py), the StreetCLIP country
+table, the candidate sites, plate/vocabulary hints and the clue tables
 (``clues-to-countries``). Each row is ``{source, country, weight, lat, lon}``
-(plus ``call`` when the loop tags it); :func:`consensus` lets the country
-table choose the country, else keeps a country only when at least two
+(plus ``call`` when the loop tags it); :func:`consensus` lets the first look, else the
+country table, choose the country, else keeps a country only when at least two
 independent sources support it, and otherwise claims no cell, only an honest
-750 km radius. What the brain sees is never a source by itself: its facts reach
+750 km radius. What the brain itself sees is never a source: its facts reach
 the table only through a clue-table result.
 """
 import math
@@ -16,6 +16,7 @@ import shlex
 from functools import lru_cache
 
 from ..clues.vmatch import FRAC50_THRESHOLD
+from ..util import fold
 
 COUNTRY_ALIASES = {
     "united states of america": "United States", "usa": "United States",
@@ -56,7 +57,7 @@ LOCAL_COUNTRY_NAMES = {
 
 @lru_cache(maxsize=1)
 def _iso_tables():
-    """(lower-case English name -> ISO alpha-2, ISO alpha-2 -> common English name).
+    """(accent-free lower-case English name -> ISO alpha-2, ISO alpha-2 -> common name).
 
     ``data/clues/country_names.json`` lists the official name first and the
     common name last for a code, so the last one wins.
@@ -64,7 +65,7 @@ def _iso_tables():
     from ..clues.countries import country_names
     by_name, by_code = {}, {}
     for name, code in country_names().items():
-        by_name[name.lower()] = code
+        by_name[fold(name)] = code
         by_code[code] = name
     return by_name, by_code
 
@@ -78,8 +79,8 @@ def _known_country(text):
     by_name, by_code = _iso_tables()
     if len(text.strip()) == 2 and text.strip().isupper():  # ISO alpha-2 (clue tables)
         return by_code.get(text.strip())
-    if key in by_name:
-        return by_code[by_name[key]]
+    if fold(key) in by_name:
+        return by_code[by_name[fold(key)]]
     return COUNTRY_ALIASES.get(key)
 
 
@@ -92,7 +93,8 @@ def canon_country(name, strict=False):
     """
     if not name:
         return None
-    text = " ".join(str(name).split())
+    text = " ".join(str(name).replace("&", " and ").split())
+    text = re.sub(r"^the ", "", text, flags=re.IGNORECASE)
     if text in ("?", "-", "Unknown"):
         return None
     for part in [text] + re.split(r"\s*(?:/|;| - )\s*", text):
@@ -129,8 +131,9 @@ def country_at(lat, lon):
     return canon_country(code) if code else None
 
 
-SOURCE_WEIGHTS = {"country": 1.2, "sites": 0.7, "plate": 0.8, "vocabulary": 0.6,
-                  "clues": 1.0}
+SOURCE_WEIGHTS = {"look": 1.2, "country": 1.2, "sites": 0.7, "plate": 0.8,
+                  "vocabulary": 0.6, "clues": 1.0}
+MODEL_SOURCES = ("look", "country")  # name countries from the pixels, the better one first
 # clues-to-countries: its top countries share this much weight by score share; a tie at the
 # third place joins them, unless it is wider than CLUES_TIE_MAX (or runs off the listed
 # ranking): then only the countries strictly above the tie count, as the order inside a
@@ -325,8 +328,9 @@ def consensus(rows):
     """Merge rows into one region table and decide what the LEAD may claim.
 
     Returns {table, rejected, country, sources, cell, site, radius_km,
-    agreement, input_country, contested}. A site country absent from the country
-    model's top list is rejected (when that list exists). StreetCLIP's top country
+    agreement, input_country, contested}. A site country that neither the first look nor
+    StreetCLIP's top list names is rejected (when either exists). The first look's country,
+    else StreetCLIP's top one,
     stands unless another country has more sources and more weight; without it,
     multi-source agreement (a country with two sources and a point some tool gave)
     decides, and otherwise no cell is claimed, only a 750 km radius. The latest clues
@@ -340,7 +344,7 @@ def consensus(rows):
                  if row["source"] == source]
         return list(dict.fromkeys(name for name in names if name))[:limit]
 
-    allowed = set(countries_of("country", 5))
+    allowed = set(countries_of("look", None) + countries_of("country", 5))
 
     table = {}
     rejected = []
@@ -363,7 +367,7 @@ def consensus(rows):
             row["source"], 0.5)
         if row.get("lat") is not None and row.get("lon") is not None:
             entry["cells"].append((row["lat"], row["lon"]))
-            if row["source"] == "country" and entry["country_cell"] is None:
+            if row["source"] in MODEL_SOURCES and entry["country_cell"] is None:
                 entry["country_cell"] = (row["lat"], row["lon"])
         if row["source"] == "sites" and row.get("site"):
             if entry["site_score"] is None or (row.get("score") or 0) > entry["site_score"]:
@@ -386,14 +390,15 @@ def consensus(rows):
     result = {"table": ranked, "rejected": rejected, "country": None,
               "sources": [], "cell": None, "site": None, "radius_km": None,
               "agreement": "none", "input_country": None, "contested": _contested(rows)}
-    # StreetCLIP's top country (`country`, the only model source) stands, with its own
+    # The model's top country (the first look's, else StreetCLIP's) stands, with its own
     # site or city cell, unless another country beats it on both counts: more sources AND
     # more weight. (A street backed by sites, clues and StreetCLIP's #2 must not lose to
     # StreetCLIP's #1 alone.) A leader no tool gave coordinates (clues, plate and
     # vocabulary rows carry none) does not outvote a top country that has a cell: the
     # LEAD point must come from a tool result.
-    country_rows = [row for row in rows if row["source"] == "country"
-                    and canon_country(row.get("country"))]
+    country_rows = sorted((row for row in rows if row["source"] in MODEL_SOURCES
+                           and canon_country(row.get("country"))),
+                          key=lambda row: MODEL_SOURCES.index(row["source"]))
     entry = (table.get(canon_country(country_rows[0]["country"]).lower()) or {}
              if country_rows else {})
     leader = ranked[0] if ranked else None
@@ -406,7 +411,8 @@ def consensus(rows):
         cell = entry.get("site_cell") or entry.get("country_cell")
         result.update({"country": country, "input_country": country,
                        "sources": entry.get("sources") or ["country"],
-                       "agreement": "country model's top country",
+                       "agreement": ("first look" if country_rows[0]["source"] == "look"
+                                     else "country model") + "'s top country",
                        "radius_km": RADIUS_COUNTRY_KM})
         if cell:
             result["cell"] = {"lat": cell[0], "lon": cell[1]}

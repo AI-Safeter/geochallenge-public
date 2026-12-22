@@ -6,6 +6,7 @@ bias the residual. The second (nearer) ridge layer is drawn as well.
 """
 import math
 import os
+from functools import lru_cache
 
 
 def _np():
@@ -23,6 +24,13 @@ def _horizon_cached(lat, lon, dem):
         from .horizon_verify import horizon_layers, tile_for
         _HORIZONS[key] = horizon_layers(lat, lon, dem=tile_for(lat, lon, dem))
     return _HORIZONS[key]
+
+
+@lru_cache(maxsize=8)
+def _photo_skyline(path, _stamp):
+    """The photo's skyline, read once a photo (over a second at 12 megapixels)."""
+    from .terrain import skyline_from_photo
+    return skyline_from_photo(path)
 
 
 def _fit_camera(photo_y, bearings, dem_elev, heading, fov, width, height,
@@ -83,9 +91,8 @@ def render_skyline(image_path, lat, lon, heading, fov, out_path=None, dem="coper
     from PIL import Image, ImageDraw
 
     from .horizon_verify import _lookup_nan, camera_focal, lookup_horizon, project_points
-    from .terrain import skyline_from_photo
     np = _np()
-    photo = skyline_from_photo(image_path)
+    photo = _photo_skyline(image_path, os.path.getmtime(image_path))
     if not photo["ys"]:
         return {"error": "no skyline could be extracted from the photo"}
     width, height = photo["width"], photo["height"]

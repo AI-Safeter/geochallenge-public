@@ -126,8 +126,10 @@ class BrainViews:
         try:
             self.view = clean_copy(image, os.path.join(out, VIEW_NAME))
         except Exception as exc:  # before any tool or brain call: no half-seeing run
+            hint = ("pip install Pillow" if isinstance(exc, ImportError) else
+                    "only `agent --text-only` runs without")
             raise RuntimeError(f"cannot show the photo to the brain ({type(exc).__name__}: "
-                               f"{exc}); rerun with --text-only") from exc
+                               f"{exc}); {hint}") from exc
         self.pending = []
         self.count = 0
         self.refused = set()  # real paths of crops made from files that may not be shown

@@ -479,11 +479,12 @@ class TestPrompt(Case):
     def test_time_line(self):
         line = time_line(412.4, 1500)
         self.assertIn("TIME: 412 s used, 1088 s left of 1500 s", line)
-        for cost in ("solve ~600 s", "corridor ~600-1200 s", "sites ~300-1000 s",
-                     "photospheres ~120-300 s"):
+        for cost in ("solve ~200-1050 s", "corridor ~600-1200 s", "sites ~300-1000 s",
+                     "photospheres ~120-300 s", "terrain-locate ~160-500 s"):
             self.assertIn(cost, line)
-        self.assertIn("refused when less than its usual cost + 60 s is left (solve 660 s, "
-                      "corridor 660 s, sites 960 s, photospheres 300 s)", line)
+        self.assertIn("refused when less than its usual cost + 60 s is left (solve 510 s, "
+                      "corridor 660 s, sites 960 s, photospheres 300 s, terrain-locate 610 s)",
+                      line)
         self.assertIn("no wall-clock budget", time_line(30))
         brain = ScriptedLLM([done("NONE")])
         run_agent(self.image, self.out, max_steps=2, llm=brain, prelude=(),
@@ -516,11 +517,13 @@ class TestPrompt(Case):
 
 class TestTimeGate(Case):
     def test_refusal_rule(self):
-        self.assertIsNone(time_refusal("solve", 660))
-        self.assertIn("not run: solve takes ~600 s", time_refusal("solve", 659))
+        self.assertIsNone(time_refusal("solve", 510))
+        self.assertIn("not run: solve takes ~200-1050 s", time_refusal("solve", 509))
         self.assertIn("finish now", time_refusal("corridor", 300))
         self.assertIsNone(time_refusal("sites", 960))  # 900 s usual: 5 of 7 runs 2026-12-11
         self.assertIn("it needs 960 s", time_refusal("sites", 959))
+        # a cut run returns nothing: it judges its candidates after the last lens width
+        self.assertIn("not run: terrain-locate", time_refusal("terrain-locate", 609))
         self.assertIsNone(time_refusal("geocode-name", 1))
         self.assertIsNone(time_refusal("solve", None))  # no budget: never refused
 
@@ -532,7 +535,7 @@ class TestTimeGate(Case):
         run_agent(self.image, self.out, max_steps=4, llm=brain, prelude=(),
                   execute=lambda tokens: calls.append(tokens[0]) or {"rows": []},
                   max_seconds=800)
-        self.assertEqual(calls, ["solve"])  # sites needs 960 s, solve 660 s
+        self.assertEqual(calls, ["solve"])  # sites needs 960 s, solve 510 s
         refused = next(entry for entry in trace(self.out) if entry["phase"] == "time_refused")
         self.assertTrue(refused["command"].startswith("sites"))
         warning = brain.prompts[1][1]["content"].split("WARNING: ")[1]

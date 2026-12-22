@@ -2,10 +2,11 @@
 import argparse
 import os
 import re
+import shutil
 import sys
 
 from . import __version__
-from .util import TILE_OVERLAP_MAX, box_share, emit
+from .util import TILE_OVERLAP_MAX, box_share, emit, haversine_km
 
 
 def cmd_exif(args):
@@ -247,6 +248,7 @@ SCAN_MAX_PANOS = 200  # coarse panoramas a tile (4 views each); solve uses up to
 # ran past it and returned nothing. A tile starts only if the slowest tile so far (at
 # least SCAN_TILE_GUESS_S) still fits before the deadline; the rest are listed unscanned.
 SCAN_DEADLINE_S = 1080.0
+REPORT_S = 60.0  # scan and solve stop this long before the caller's own time limit
 SCAN_TILE_GUESS_S = 90.0
 
 
@@ -267,7 +269,8 @@ SCAN_MAX_AREA_BOX_TILES = 400  # tiles an --area box may span (sea and uncovered
 
 
 def area_cells(text):
-    """``(cells, error)``: centres of the 0.12-degree tiles covering S,W,N,E, row by row.
+    """``(cells, error)``: centres of the 0.12-degree tiles covering S,W,N,E, the middle
+    ones first: a run stops after SCAN_MAX_AREA_TILES, and a box is drawn around a likely spot.
     A benchmark photo (2026-12-11): the brain's town-centre cells on its island all missed
     the place, 9 km from the nearest; covering the island takes the choosing out of it."""
     import math
@@ -284,8 +287,10 @@ def area_cells(text):
                       f"(~{side * 20:.1f} x {side * 20:.1f} degrees): split it or give --cell")
     lat0 = (south + north) / 2 - (rows - 1) * side / 2
     lon0 = (west + east) / 2 - (cols - 1) * side / 2
-    return [(round(lat0 + r * side, 4), round(lon0 + c * side, 4))
-            for r in range(rows) for c in range(cols)], None
+    cells = [(round(lat0 + r * side, 4), round(lon0 + c * side, 4))
+             for r in range(rows) for c in range(cols)]
+    middle = (south + north) / 2, (west + east) / 2
+    return sorted(cells, key=lambda cell: haversine_km(*middle, *cell)), None
 
 
 def covered_area_cells(image, cells):
@@ -320,6 +325,25 @@ def covered_area_cells(image, cells):
     return now, info
 
 
+def lat_lon(flag, text):
+    """``((lat, lon), None)`` of a LAT,LON argument, else ``(None, why not)``."""
+    try:
+        lat, lon = (float(part) for part in text.split(","))
+    except ValueError:
+        return None, f"{flag} {text!r} is not LAT,LON"
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None, f"{flag} {text!r} is not a coordinate"
+    return (lat, lon), None
+
+
+def own_seconds(budget):
+    """How long a slow command may run: ``budget`` seconds, or until REPORT_S before the alarm
+    of agent.loop.time_limit, which would throw away all it has done."""
+    import signal
+    alarm = signal.getitimer(signal.ITIMER_REAL)[0] if hasattr(signal, "getitimer") else 0
+    return max(0.0, min(budget, alarm - REPORT_S)) if alarm else budget
+
+
 def cmd_scan(args):
     """VPR-only scan of candidate tiles: which one's Street View looks most like the photo.
 
@@ -327,7 +351,7 @@ def cmd_scan(args):
     benchmark photos; candidates = StreetCLIP top-1 city + region-model cells, 200 panoramas
     a tile): the tile holding the place ranked first by top on both (1 of 5, 0.177 vs 0.152;
     1 of 3 with coverage, 0.197 vs 0.138); by mean of the best ten the first ranked second,
-    behind a look-alike valley. 11-93 s a tile with the GPU free; a solve takes ~10 min."""
+    behind a look-alike valley. 10-30 s a tile with the GPU free; a solve takes 3-18 min."""
     import time
     from concurrent.futures import ThreadPoolExecutor
     from .clues.deepmatch import MatchSession
@@ -335,14 +359,11 @@ def cmd_scan(args):
     from . import tilesolve
     cells = []
     for value in args.cell or []:
-        try:
-            lat, lon = (float(part) for part in value.split(","))
-        except ValueError:
-            return {"error": f"--cell {value!r} is not LAT,LON"}, None
-        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            return {"error": f"--cell {value!r} is not a coordinate"}, None
-        if (lat, lon) not in cells:  # a repeated cell would pay for its tile twice
-            cells.append((lat, lon))
+        cell, error = lat_lon("--cell", value)
+        if error:
+            return {"error": error}, None
+        if cell not in cells:  # a repeated cell would pay for its tile twice
+            cells.append(cell)
     if len(cells) > SCAN_MAX_CELLS:
         return {"error": f"scan takes at most {SCAN_MAX_CELLS} cells (~10-30 s each)"}, None
     area_info = None
@@ -377,7 +398,7 @@ def cmd_scan(args):
             boxes.append(box)
             kept.append((lat, lon))
     cells = kept
-    started = time.time()
+    started, limit = time.time(), own_seconds(SCAN_DEADLINE_S)
     session = MatchSession(args.image)
     cache = ViewCache()
     tiles, errors = [], []
@@ -401,8 +422,8 @@ def cmd_scan(args):
             # a tile's own work: the worker's start (GPU wait, model load) is paid once
             slowest = max([tile.get("work_s", tile.get("seconds", 0)) for tile in tiles]
                           + [SCAN_TILE_GUESS_S])
-            if began - started + slowest > SCAN_DEADLINE_S:
-                row["note"] = (f"not scanned: it would not finish within {SCAN_DEADLINE_S:.0f}"
+            if began - started + slowest > limit:
+                row["note"] = (f"not scanned: it would not finish within {limit:.0f}"
                                " s (often a busy GPU); scan it again on its own")
                 tiles.append(row)
                 continue
@@ -414,7 +435,7 @@ def cmd_scan(args):
                 if panos:
                     # prefetch only a tile that would still start before the deadline
                     if index + 1 < len(cells) and \
-                            time.time() - started + 2 * slowest <= SCAN_DEADLINE_S:
+                            time.time() - started + 2 * slowest <= limit:
                         pending[index + 1] = ahead.submit(gather, boxes[index + 1])
                     ranked = tilesolve.rank_by_vpr(groups, session, errors=errors)
                     sims = [group["best"][0] for group in ranked[:10]]
@@ -488,17 +509,26 @@ def cmd_solve(args):
         with open(args.cities) as handle:
             cities = json.load(handle)
         return solver.rank_cities(cities, args.image, step=args.step), None
+    skyline = getattr(args, "landmark", None) or getattr(args, "crest", False)
+    if not args.bbox and (skyline or not args.near):
+        return {"error": "solve " + ("--crest and --landmark need --bbox" if skyline else
+                                     "needs --bbox or --near (or --cities)")}, None
+    near = None
     if not args.bbox:
-        return {"error": "solve needs --bbox (or --cities)"}, None
+        from .tilesolve import near_box
+        near, error = lat_lon("--near", args.near)
+        if error:
+            return {"error": error}, None
+        args.bbox = near_box(*near)
     os.makedirs(args.out, exist_ok=True)
-    if not getattr(args, "landmark", None) and not getattr(args, "crest", False):
+    if not skyline:
         import time
         from .tilesolve import run as tile_solve
-        deadline = time.time() + SOLVE_BUDGET_S
+        deadline = time.time() + own_seconds(SOLVE_BUDGET_S)
         session = MatchSession(args.image)
         try:
             result = tile_solve(args.image, args.bbox, session, cache=ViewCache(),
-                                deadline=deadline)
+                                deadline=deadline, near=near)
         finally:
             session.close()
         with open(os.path.join(args.out, "solve.json"), "w") as handle:
@@ -948,15 +978,40 @@ def _exit_on_sigterm():
         signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
 
 
+# the first look with --llm claude, whatever model drives the tools: see agent/estimate.py
+FIRST_LOOK_MODEL = "sonnet"
+LOOK_HELP = ("the model that looks at the photo before any tool runs. "
+             f"Default with --llm claude: {FIRST_LOOK_MODEL}; with another backend ")
+
+
+def look_model(look, llm):
+    """The model of the first look: --look, else the backend's default; None for none."""
+    name = (look or (FIRST_LOOK_MODEL if llm == "claude" else "")).strip()
+    return None if name in ("", "none") else name
+
+
 def cmd_agent(args):
     from .agent import make_llm, reverse_geocoder_cached, run_agent
     _exit_on_sigterm()
     from .agent.registry import brain_registry
     vision = not args.text_only  # the brain sees the photo unless --text-only
     # The tools get the original (exif reads it); the executor makes it upright per call.
-    llm = make_llm(args.llm, model=args.model, base_url=args.base_url,
-                   key_env=args.key_env, timeout=args.llm_timeout, vision=vision,
-                   out=args.out)
+    def model(name):
+        return make_llm(args.llm, model=name, base_url=args.base_url, key_env=args.key_env,
+                        timeout=args.llm_timeout, vision=vision, out=args.out)
+    llm = model(args.model)
+    name = look_model(args.look, args.llm)
+    looker = model(name) if name else None
+    if not looker and args.func is cmd_locate:
+        if args.look:
+            raise ValueError("locate rests on a look at the photo: name a model in --look")
+        looker = llm  # so the brain takes it
+    program = getattr(looker, "binary", None)
+    if program and not shutil.which(program):  # said at once, not after minutes of tools
+        raise ValueError(f"{program} is not installed, and the first look at the photo needs it: "
+                         "install it (README, Quick start) or name another backend in --llm")
+    if looker and args.llm == "session":
+        raise ValueError("with --llm session the session itself looks: use agent, no --look")
     final = run_agent(
         args.image, args.out, max_steps=args.max_steps, llm=llm,
         registry=brain_registry(vision=vision), max_seconds=args.max_seconds,
@@ -964,8 +1019,69 @@ def cmd_agent(args):
         reverse_geocoder=reverse_geocoder_cached,
         prelude=tuple(part.strip() for part in args.prelude.split(",") if part.strip()),
         log=lambda line: print(line, file=sys.stderr, flush=True), vision=vision,
-        inventory=vision and not args.no_inventory)
+        inventory=vision and not args.no_inventory, looker=looker)
     return final, None
+
+
+def cmd_locate(args):
+    """One photo in, one place out, with nobody driving: `agent` with the measured defaults."""
+    import datetime
+    from .util import cache_dir
+    if not args.out:  # every run its own folder: an earlier answer is never overwritten
+        stem = os.path.splitext(os.path.basename(args.image))[0]
+        now = datetime.datetime.now()
+        args.out = cache_dir("locate", f"{stem}-{now:%Y%m%d-%H%M%S-%f}")
+    if args.quick:
+        args.max_steps, args.prelude, args.no_inventory = 0, "exif", True
+    final, _text = cmd_agent(args)
+    return final, _located(final)
+
+
+def _same_point(first, second):
+    return all(first.get(key) == second.get(key) for key in ("lat", "lon"))
+
+
+def _located(final):
+    """The answer of a `locate` run as text for a person: the verdict, the place, the record
+    or the look it rests on, and what went wrong."""
+    from .agent.estimate import place_name
+    from .agent.loop import _confirmations, _sure
+    from .bench.run import llm_failure
+    place, estimate = final.get("location") or {}, final.get("estimate") or {}
+    verdict, missing = final["verdict"], final.get("missing") or ""
+    if isinstance(missing, list):  # the model's own words, in whatever shape it gave them
+        missing = "; ".join(map(str, missing))
+    name = place.get("name") or "unnamed place"
+    lines = []
+    if verdict == "NONE":
+        lines.append(f"NONE: {final.get('thought') or missing or 'no model named a place'}")
+    elif place.get("lat") is None:
+        lines.append(f"{verdict}: {name} (no coordinates)")
+    else:
+        point, radius = f"{place['lat']:.6f},{place['lon']:.6f}", place.get("uncertainty_km")
+        lines += [f"{verdict}: {name} {point}" + (f" +/- {radius:g} km" if radius else ""),
+                  f"map: https://www.google.com/maps?q={point}"]
+        records = final.get("evidence") or []
+        if verdict == "CONFIRMED":  # weaker records of the same point may precede the one
+            records = _sure(_confirmations(records)[0])
+        record = next((item for item in records if _same_point(item, place)), None)
+        if record:
+            lines.append(f"basis: {record.get('detail') or record.get('kind')}")
+        elif _same_point(place, estimate):
+            lines.append("basis: what the model sees in the photo; no tool confirmed it")
+            lines.append("places it could be: " + "; ".join(
+                f"{place_name(item)} {item['p']:.0%}" for item in estimate["places"][:5]))
+            lines += [f"- {clue}" for clue in estimate["clues"] if clue]
+        else:
+            lines.append("basis: a point that a tool gave; nothing confirmed it")
+        if missing and not _same_point(place, estimate):
+            lines.append(f"still missing: {missing}")
+    lost, failure = final.get("no_look"), llm_failure(final)
+    if verdict != "NONE" and failure and failure != lost:
+        lines.append(f"stopped early: {final.get('thought') or final['invalid']}")
+    if verdict != "NONE" and lost:
+        lines.append(f"no first look: {lost}")
+    return "\n".join(lines + [f"run folder: {final['out']}"])
 
 
 def cmd_clues_to_countries(args):
@@ -986,7 +1102,6 @@ def cmd_clue_search(args):
 def cmd_coverage(args):
     import random
     from .providers.streetview_web import coverage_panos, find
-    from .util import haversine_km
     south, west, north, east = (float(value) for value in args.bbox.split(","))
     panos = coverage_panos(args.bbox, zoom=args.zoom)
     pano_ids = {pano["panoid"] for pano in panos}
@@ -1442,7 +1557,6 @@ def terrain_box_error(bbox):
 def cmd_terrain_locate(args):
     import time
     from .providers.crestline import locate
-    from .util import haversine_km
     started = time.time()
     bbox = tuple(float(value) for value in args.bbox.split(","))
     refusal = terrain_box_error(bbox)
@@ -1741,6 +1855,9 @@ def build_parser():
                        help="match the photo against the Street View panoramas of one tile (FOUND = the place)")
     p.add_argument("image")
     p.add_argument("--bbox", help="south,west,north,east")
+    p.add_argument("--near", metavar="LAT,LON",
+                   help="instead of --bbox: the tile around this point, searched the more "
+                        "thoroughly the nearer to it")
     p.add_argument("--out", required=True, help="output directory")
     p.add_argument("--plate",
                    help="licence plate text for triage context (only with --landmark/--crest)")
@@ -1903,6 +2020,25 @@ def build_parser():
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_corridor)
 
+    p = sub.add_parser("locate", parents=[common],
+                       help="where was this photo taken? One command, nobody driving: a "
+                            "vision model looks at it, then the agent and its tools try to pin "
+                            "the exact spot")
+    p.add_argument("image")
+    p.add_argument("--quick", action="store_true",
+                   help="only the look (seconds): no search, no matching, no GPU")
+    p.add_argument("--out", help="run folder (default: a new one under the cache)")
+    p.add_argument("--llm", default="claude",
+                   help="claude (default: headless Claude Code) | opencode | chat, see agent")
+    p.add_argument("--model", help="the model that drives the tools (default with claude: sonnet)")
+    p.add_argument("--look", metavar="MODEL", help=LOOK_HELP + "the --model")
+    p.add_argument("--base-url", help="chat-completions base URL")
+    p.add_argument("--key-env", help="environment variable holding the API key")
+    p.add_argument("--max-seconds", type=float, default=1200,
+                   help="wall-clock budget (default 1200; --quick needs about 10)")
+    p.set_defaults(func=cmd_locate, max_steps=25, text_only=False, no_inventory=False,
+                   llm_timeout=600, tool_timeout=1200, prelude=",".join(PRELUDE_TOOLS))
+
     p = sub.add_parser("agent", parents=[common],
                        help="LLM-driven geolocation agent over the toolkit (the brain sees "
                             "the photo unless --text-only)")
@@ -1914,7 +2050,7 @@ def build_parser():
                         "command:<cmd>; a seeing brain needs opencode, session, claude or chat "
                         "(anthropic and command need --text-only). session = an interactive "
                         "agent session is the brain: OUT/session/turn_NNN.prompt.txt in, "
-                        "turn_NNN.reply.txt out. claude = headless Claude Code (default haiku) "
+                        "turn_NNN.reply.txt out. claude = headless Claude Code (default sonnet) "
                         "with no tools and no project memory")
     p.add_argument("--model",
                    help="model id or comma-separated rotation (a free-limit/429 answer moves "
@@ -1928,6 +2064,7 @@ def build_parser():
                         "upright, max side 1600, pixels only: no EXIF/GPS/comment/XMP/ICC) "
                         "goes to the model provider with every brain call, a crop or a "
                         "`look` file with the next one")
+    p.add_argument("--look", metavar="MODEL", help=LOOK_HELP + "none; `none` switches it off")
     p.add_argument("--no-inventory", action="store_true",
                    help="a seeing brain skips its visual inventory: by default it first fills "
                         "one (text, script, driving side, plate, furniture, scene, written "
@@ -1941,8 +2078,9 @@ def build_parser():
                    help="seconds one tool command may run before it is abandoned")
     p.add_argument("--max-seconds", type=float,
                    help="wall-clock budget: every prompt shows the time left, a slow tool "
-                        "(solve, corridor, sites) is refused when less than its cost + 60 s "
-                        "is left, and the last 60 s are kept for the final answer")
+                        "(solve, corridor, sites, photospheres, terrain-locate) is refused when "
+                        "less than its cost + 60 s is left, and the last 60 s are kept for "
+                        "the final answer")
     p.add_argument("--prelude", default=",".join(PRELUDE_TOOLS),
                    help="comma-separated tools run before the first decision (lens is "
                         "skipped without GOOGLE_VISION_API_KEY or the Lens Chrome, ocr without an OCR engine); "
@@ -1973,11 +2111,11 @@ def build_parser():
 def upright_args(args):
     """Swap a sideways photo (EXIF Orientation) for its upright copy, in place.
 
-    Skipped for `exif`, which must read the original metadata, and for `agent`, whose
-    executor calls this per tool so its own `exif` step still sees the original file.
+    Skipped for `exif`, which must read the original metadata, and for `agent` and `locate`,
+    whose executor calls this per tool so its own `exif` step still sees the original file.
     """
     from . import util
-    if getattr(args, "func", None) in (cmd_exif, cmd_agent):
+    if getattr(args, "func", None) in (cmd_exif, cmd_agent, cmd_locate):
         return args
     for name in ("image", "query"):
         value = getattr(args, name, None)

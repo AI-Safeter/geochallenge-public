@@ -144,16 +144,39 @@ class TestTileSolveShape(unittest.TestCase):
         self.assertEqual(found[0]["kind"], "solver_found")
         self.assertAlmostEqual(found[0]["lat"], self.tile["top"]["lat"])
 
+    def test_what_a_solve_did_not_measure_is_left_out(self):
+        # `locate` prints this line as the basis of its answer
+        for more, told in (({"neighbour_ok": True}, "solve: FOUND frac50=0.05 neighbour_ok=True"),
+                           ({"top": [{"lat": 1.0, "lon": 2.0, "z": 9.1, "verdict": "FOUND"}]},
+                            "solve: FOUND z=9.1")):
+            result = {"verdict": "FOUND", "top": {"lat": 1.0, "lon": 2.0, "frac50": 0.05}, **more}
+            self.assertEqual(evidence_from("solve q.png --out o", result)[0]["detail"], told)
+
     def test_lead_tile_is_not_confirming(self):
         lead = dict(self.tile, verdict="LEAD")
         self.assertEqual(evidence_from("solve q.png --out o", lead), [])
 
-    def test_a_solve_with_an_unscored_rival_places_a_lead_only(self):
+    def test_a_solve_with_an_open_rival_places_a_lead_only(self):
+        for flag, why in (("rivals_unscored", "rivals unscored"),
+                          ("look_alike", "a look-alike scored too high")):
+            with self.subTest(flag):
+                self.places_a_lead_only(dict(self.tile, verdict="LEAD", **{flag: True}), why)
+
+    def test_the_radius_reaches_every_look_alike_as_good_as_a_find(self):
+        top = self.tile["top"]
+        for score, radius in ((0.029, 6.7), (0.0035, 2.0)):  # the second would be no find
+            rows = [{"lat": top["lat"] + north, "lon": top["lon"], "frac50_masked": frac50}
+                    for north, frac50 in ((0.0, 0.03), (0.009, 0.0295), (0.0603, score))]
+            lead = dict(self.tile, verdict="LEAD", look_alike=True, rows=rows)
+            final = budget_final(evidence_from("solve q.png --out o", lead), [])
+            self.assertEqual(final["location"]["uncertainty_km"], radius)
+
+    def places_a_lead_only(self, lead, why):
         # two panoramas matched: the judge keeps the spot whatever else is on record or
         # claimed, as it did for the FOUND, but confirms nothing
-        lead = dict(self.tile, verdict="LEAD", rivals_unscored=True)
         found = evidence_from("solve q.png --out o", lead)
-        self.assertIn("a lead, not a confirmation", found[0]["detail"])
+        self.assertTrue(found[0]["detail"].startswith("solve: LEAD"))
+        self.assertIn(f"a lead, not a confirmation: {why}", found[0]["detail"])
         halt = {"kind": "corridor_lead", "place": "Fortville", "lat": 1.0, "lon": 2.0}
         spot = (self.tile["top"]["lat"], self.tile["top"]["lon"])
         for claim in ({"name": "Kelmora", "lat": spot[0], "lon": spot[1]},

@@ -1,10 +1,17 @@
 # GeoChallenge
 
-An OSINT photo-geolocation toolkit in one small Python package, designed to be
-driven by a human **or an LLM agent** (its own tool loop, or an outside agent session
-that runs the tools itself while the code judges its answer). It packages the
-repetitive parts of a Bellingcat-style geolocation workflow into composable commands
-that all speak JSON.
+An OSINT photo-geolocation toolkit in one small Python package. Give it a photo and it
+works by itself:
+
+```bash
+geochal locate photo.jpg --quick    # a model looks at the photo: an answer in about 10 s
+geochal locate photo.jpg            # the same look, then the tools try to pin the exact spot
+```
+
+Underneath, it packages the repetitive parts of a Bellingcat-style geolocation workflow
+into composable commands that all speak JSON, for a human **or an LLM agent** to drive
+(its own tool loop, or an outside agent session that runs the tools itself while the code
+judges its answer).
 
 ## Why
 
@@ -25,21 +32,28 @@ machine-readable, so an agent can reason over it and a human can double-check it
   `corridor` (a place named on a sign -> every OSM feature of a kind around it ->
   reference photos -> ranked and verified).
 - **Matching**: MegaLoc place recognition, RoMa dense matching and a calibrated
-  same-place test (`verify`: frac50 >= 0.003 and frac90 > 0; 0 false accepts on 318
-  labelled negative pairs, in-sample, 144/160 positives accepted; the calibration
-  pairs are not shipped). The frac90 part
-  rejects foliage-only matches, which reach frac50 0.01 with no near-certain match.
+  same-place test. `frac50` and `frac90` are the shares of the photo matched with a certainty
+  above 0.5 and 0.9; `verify` accepts frac50 >= 0.003 and frac90 > 0 (0 false accepts on 318
+  labelled negative pairs, in-sample, 144/160 positives accepted; the calibration pairs are
+  not shipped). The frac90 part rejects foliage-only matches, which reach frac50 0.01 with no
+  near-certain match.
+  Known limit: photos that show the same type of vehicle can match wherever they were
+  taken (100 of 254 pairs of one bus, train or plane type more than 10 km apart did).
   Mountain-skyline search (`terrain-locate`, Crestline).
 - **Street View**: `pano` (is there official coverage near a point), `streetview`
   (save a panorama's views to look at), `scan` (rank candidate 0.12-degree tiles by how
   much their official Street View looks like the photo) and `solve` (match the photo
-  against the official panoramas of one tile; FOUND is the exact panorama).
+  against the official panoramas of one tile; FOUND is the panorama at the place or a
+  neighbour of it).
 - **Region hints**: StreetCLIP country ranking (each city point marked with whether
   official Street View exists there). Hints, never answers.
 - **Data providers**: Wikimedia Commons, Wikidata, OpenStreetMap (Overpass, Nominatim,
   and Photon for typo-tolerant search of OCR-read names), Wikipedia, Panoramax, Camptocamp.
 - **Shadow solver**: NOAA solar position plus observed shadow direction/length gives
   candidate latitude bands (ShadowFinder-style).
+- **`locate`**: photo in, place out, nobody driving. A vision model says where the photo
+  was taken; then the agent and its tools try to pin the exact spot
+  ([the first look](#the-first-look)).
 - **Agent**: an LLM loop over all of the above that sees the photo (`--text-only` to opt
   out), and a free session mode where an outside agent runs the tools itself; in both
   the verdict is enforced in code.
@@ -88,7 +102,7 @@ the matcher. A run that cannot get the lock in time runs on the CPU. While it wa
 prints a `[gpu] ...` line on stderr. The kernel frees the lock when its holder exits,
 crashes or is killed, so no lock goes stale and nothing needs cleaning up. A matcher
 session lasts as long as its command (`scan` 10-30 s a
-tile, `sites` 5-17 min, `solve` about 10 min, `corridor` 10-12 min), so a second
+tile, `sites` 5-17 min, `solve` 3-18 min, `corridor` 10-20 min), so a second
 matcher command that starts in the middle waits `GEOCHAL_GPU_LOCK_WAIT`, then does all
 its matching on the CPU. `scan` (1080 s) and `solve` (1050 s) keep to a deadline and
 then report a partial result rather than nothing.
@@ -109,6 +123,33 @@ way, either all by index or all by UUID.
 ## Quick start
 
 ```bash
+git clone https://github.com/AI-Safeter/geochallenge-public && cd geochallenge-public
+python3 -m venv .venv && . .venv/bin/activate   # Debian, Ubuntu: apt install python3-venv
+pip install -e ".[images]"          # one small library (Pillow): all that --quick needs
+geochal locate photo.jpg --quick
+```
+
+`locate` prints a place, coordinates, a radius, the other places it could be and the clues
+seen. It needs [Claude Code](https://claude.com/claude-code) installed and signed in: Claude
+Sonnet runs on your own Claude plan (a look costs $0.01-0.03 at API prices).
+`--llm chat --model MODEL --base-url URL` uses any OpenAI-compatible vision model instead,
+`--llm opencode` a free one. Without `--quick` the run takes up to `--max-seconds` (1200) and
+needs the [installed tools](#install).
+
+The answer is a **LEAD**, the best place known, with a radius that says how sure it is;
+**CONFIRMED** means that a tool matched the exact place.
+
+The photo's pixels go to the model's provider
+([what is sent](#vision-mode-default-and---text-only)). A full run also sends it the file's
+path and what the tools read, among it the GPS position, time and camera model stored in the
+file, and uploads the photo, without those, to Yandex's image search and, if you set it up,
+Google's ([responsible use](#responsible-use)). The tools ask public services (OpenStreetMap,
+Wikimedia, Google Street View) about the places they test, which can include the photo's own
+GPS position, and OpenStreetMap for the address of an answer without a name.
+
+The tools work on their own too:
+
+```bash
 geochal geocode-name "Dam, Amsterdam"                   # place/address -> coordinates
 geochal osm --lat 52.3731 --lon 4.8926 --radius 200 --tag amenity=parking
 geochal commons --lat 52.3731 --lon 4.8926 --radius 400 --limit 5
@@ -121,6 +162,7 @@ geochal shadow --date 2024-06-21 --time 14:00 --utc-offset 2 --bearing 0 --ratio
 
 | command | purpose |
 |---|---|
+| `locate IMAGE [--quick] [--out DIR]` | where was this photo taken? A model looks, then the agent and its tools refine; `--quick` stops after the look |
 | `exif IMAGE` | EXIF / GPS / FOV metadata |
 | `ocr IMAGE` | text, script, language and plate boxes (RapidOCR) |
 | `crop IMAGE --box x0,y0,x1,y1 --scale 4 --output OUT` | zoom into a region |
@@ -140,9 +182,9 @@ geochal shadow --date 2024-06-21 --time 14:00 --utc-offset 2 --bearing 0 --ratio
 | `peaks [IMAGE] --lat LAT --lon LON --heading H --fov F` | named OSM peaks on the horizon |
 | `refsheet IMAGE [REF...] --out SHEET.jpg [--labels "a\|b"] [--from OUT/sites]` | contact sheet image: the query (tile Q) next to up to 8 numbered, labelled, letterboxed references; `--from` takes the top references of a saved `sites`/`corridor` result (site, frac50, vf) or an image folder; prints the label table |
 | `footprints --at LAT,LON [--radius 400] --out MAP.png` (or `--bbox S,W,N,E`) | our own drawing of OSM data from one cached Overpass query, at most 1.5 km a side: buildings shaded by `building:levels` with house numbers and names, roads by class with names, railways, water, parks; north arrow, scale bar, lat/lon ticks, `B1..` markers that match a table of the tallest/notable buildings (house number, street, levels, centroid). No map tiles are fetched |
-| `terrain-locate IMAGE --bbox S,W,N,E` | mountain-skyline locator (Crestline over a FOV ladder, ~20 min; a box over 1200 km2 is refused) |
+| `terrain-locate IMAGE --bbox S,W,N,E` | mountain-skyline locator (Crestline over a FOV ladder, 3-8 min; a box over 1200 km2 is refused) |
 | `scan IMAGE [--cell LAT,LON ...] [--area S,W,N,E] [--out DIR]` | rank candidate 0.12-degree tiles (`--cell`: at most 8 tile centres; `--area`: every tile of a small territory or island group with official coverage, a box of at most 400 tiles; tiles without coverage are skipped with one lookup each, 16 covered tiles are scanned a run and `area.more` lists ready lines for the rest) by the one official Street View frame of each that looks most like the photo, VPR only, no matcher (~10-30 s a tile); names `best_bbox` and each tile's `top_pano`. A ranking of look-alikes, never a confirmation; compare tops within one scan only |
-| `solve IMAGE --bbox S,W,N,E --out DIR` | match the photo against the official Street View of one tile (<= 0.12 deg, about 10 min): coverage (point by point where the coverage index lists nothing), coarse VPR, a fine VPR round, RoMa dense matching, verdict FOUND / LEAD / NONE with a one-line `reading` of what it rests on. FOUND (the exact panorama) needs a sharp top match (frac50 >= 0.003), a second panorama within 80 m that passes too, and a top 10x every row beyond 300 m. A match is only a LEAD while a look-alike spot in the tile went unscored, unless it is so strong (0.05) that the run stops by itself. Time-boxed: a run cut short says `partial`, and its NONE rules nothing out |
+| `solve IMAGE --bbox S,W,N,E --out DIR` (or `--near LAT,LON`: the tile around a point, searched the more thoroughly the nearer to it) | match the photo against the official Street View of one tile (<= 0.12 deg, 3-18 min): coverage (point by point where the coverage index lists nothing), coarse VPR, a fine VPR round, RoMa dense matching, verdict FOUND / LEAD / NONE with a one-line `reading` of what it rests on. FOUND (the panorama at the place or a neighbour of it) needs a sharp top match (frac50 >= 0.01), a second panorama within 80 m that passes `verify`'s bar (0.003), and a top 10x every row beyond 300 m. A match is only a LEAD while a look-alike spot in the tile went unscored, unless it is so strong (0.05) that the run stops by itself. Time-boxed: a run cut short says `partial`, and its NONE rules nothing out |
 | `coverage --bbox S,W,N,E` | fraction of Street View panos covered by the candidate set |
 | `plate PLATE` / `word-hint TEXT` | small plate-format / vocabulary country tables |
 | `ris IMAGE [--page PAGE] [--match]` | reverse image search: per-row titles/domains, recurring names, geocoded top names; `--match` (minutes of matcher time, so not in the agent prelude; for a landmark the titles name) downloads the top 12 similar-image rows, ranks them with the matcher, runs verify_pair on the best 4 and geocodes the page text and URL slug of same_place rows: a lead, never a confirmation |
@@ -181,8 +223,8 @@ default and `--pretty` indents it.
 4. **report**: CONFIRMED only from a machine-checkable record: >= 2 accepted
    references of one site with no unscored rival (a `corridor` FOUND or a
    `sites` row marked `*`), a solve FOUND row, or CONFIRMED-TERRAIN with a known
-   FOV; otherwise LEAD with coordinates copied from a tool result and an
-   uncertainty radius (a wide region LEAD beats NONE), or NONE. A partial
+   FOV; otherwise LEAD, the first look's answer or coordinates copied from a tool
+   result, with an uncertainty radius (a wide region LEAD beats NONE), or NONE. A partial
    `corridor` LEAD is rerun with a new `--out`.
 
 ## LLM-driven agent
@@ -198,7 +240,7 @@ The brain is the local OpenCode CLI by default (model `opencode/muse-ember-1.1-f
 geochal agent q.png --out out/agent
 geochal agent q.png --out out/agent --model opencode/muse-ember-1.1-free,OTHER_VISION_MODEL
 geochal agent q.png --out out/agent --text-only --model opencode/seaglass-alpha-free,opencode/flint-40b-free
-geochal agent q.png --out out/agent --llm claude            # headless Claude Code, default haiku
+geochal agent q.png --out out/agent --llm claude            # headless Claude Code: Sonnet, after a first look
 geochal agent q.png --out out/agent --llm session           # an interactive session answers each turn
 geochal agent q.png --out out/agent --llm chat --model gpt-4o-mini \
     --base-url https://api.openai.com/v1 --key-env OPENAI_API_KEY
@@ -217,28 +259,56 @@ session may instead answer `TURN NNN REPLY: {...}` in its transcript, listed in
 answer.
 
 Time and quota: with `--max-seconds` every prompt carries a TIME line (time left,
-rough costs: solve ~600 s per tile, corridor 600-1200 s, sites 300-1000 s), a slow
-tool is refused when less than its usual cost + 60 s is left, and the last 60 s are kept
-for the final answer. An OpenCode free-usage limit that lifts within 15 min is
-waited out (other models of a rotation are tried first); a longer one, or a Claude
-plan limit (`--llm claude` never waits), ends the run with `final.json`
-`invalid: "quota"` and `retry_after_s` (the verdict still follows the record rules). `prelude_final` is
-the answer of the prelude's tools alone. The loop also gates
-`solve`: one tile at most 0.12 degrees on a side, and a second box only when a text clue with coordinates (a RIS name, a sites
-entry, a named place) or one of the latest scan's two best tiles lies within 20 km of
-it.
+rough costs: solve 200-1050 s per tile, corridor 600-1200 s, sites 300-1000 s,
+photospheres 120-300 s, terrain-locate 160-500 s), a slow tool is refused when less than
+its usual cost + 60 s is left, and the last 60 s are kept for the final answer. An
+OpenCode free-usage limit that lifts within 15 min is waited out (other models of a
+rotation are tried first); a longer one, or a Claude plan limit (`--llm claude` never
+waits), ends the run with `final.json` `invalid: "quota"` and `retry_after_s` (the verdict
+still follows the record rules). `prelude_final` is the answer of the prelude's tools
+alone. The loop also gates `solve`: one tile at most 0.12 degrees on a side, and a second
+box only when a text clue with coordinates (a RIS name, a sites entry, a named place) or
+one of a scan's two best tiles lies within 20 km of it.
 
 Keys are read from the environment only. What the brain sees proposes hypotheses
 and tool inputs (a sign's towns for `corridor`, a skyline for `terrain-locate`);
-it never confirms a place, and coordinates always come from a tool record.
+it never confirms a place, and the coordinates it may claim come from a tool record.
 AGENTS.md in this directory is the playbook for the brain and for external agents
 that drive the CLI directly.
 
+### The first look
+
+With `--llm claude` (and always in `locate`) the run begins with a look: Sonnet, or the
+model that `--look` names (in `locate` with another backend, its `--model`), sees the photo
+once and gives its best guess as coordinates, how near it believes that is, and the other
+places it could be. That guess is the run's answer.
+Its radius is the model's own made a quarter wider, which held the true place for 317 of 400
+new photos ([results](#results)). It is always a LEAD and stands until something better
+replaces it:
+
+- a CONFIRMED record, or the photo's own GPS position (`exif`), always does;
+- a site-level lead (`corridor`, `verify`, `photospheres`, a matched `ris` row, a `solve` with a
+  strong match whose look-alikes are not ruled out) does within 200 km, or the look's radius if
+  wider, of its answer or of a place it gave at least 10%;
+- the brain's own claim does inside the look's radius, at a point a tool gave; the radius
+  stays, as nothing checked the claim. A country city or a scanned tile is no such point.
+
+When that radius is 60 km or less, the run searches the Street View around the answer by
+itself before the brain's first step (`solve --near`, 3-18 min, only with a GPU); a FOUND
+ends the run there.
+
+`DIR/estimate.json` and `final.json` (`estimate`) keep the look, so a benchmark can compare
+it with the final answer. In `agent`, `--look none` switches it off, and other backends take
+none unless `--look` names a model; `locate` always looks.
+
 ### Vision mode (default) and `--text-only`
 
-- **What is sent**: pixels only. `DIR/brain_view.jpg` is the photo turned upright,
-  downscaled to 1600 px on the long side and re-encoded from its pixels, so no
-  EXIF/GPS, comment, XMP or ICC block is attached; it goes with every brain call. A
+- **What is sent**: of an image, its pixels only. `DIR/brain_view.jpg` is the photo turned
+  upright, downscaled to 1600 px on the long side and re-encoded from its pixels, so no
+  EXIF/GPS, comment, XMP or ICC block is attached; it goes with every brain call. The first
+  look gets a copy made the same way, up to 2576 px, and nothing but a fixed question. The
+  brain's prompts also hold the file's path and the tools' results, among them what `exif`
+  read (GPS position, time, camera). A
   `crop` of the photo, or up to three images under `DIR` named by a `look PATH...`
   step of the brain (a loop step, not the Street View `look` command; e.g. reference
   photos a tool downloaded), are re-encoded the same way under
@@ -318,6 +388,10 @@ python -m geochallenge.bench run --set osv5m --name R1 --llm claude --model haik
 python -m geochallenge.bench score --set osv5m --name R1 [--baseline R0]
 ```
 
+A `--llm claude` run begins with Sonnet's [first look](#the-first-look), whatever model
+drives the tools; the plan, the manifest and the report name it. `--agent-args "--look none"`
+measures the brain and the tools without it.
+
 - **Sets**: `.cache/benchsets/<set>/images/sNN.jpg` (re-encoded from pixels, no
   metadata, opaque names) and `index.json` (ids only). The answers, with source ids and
   attribution, sit in `.cache/bench_truth/<set>/truth.json` for the scorer only. A build
@@ -359,33 +433,83 @@ python -m geochallenge.bench score --set osv5m --name R1 [--baseline R0]
 
 ## Results
 
-Development set: 20 official Google Street View frames, one per country, from a public
-GeoGuessr-locations dataset (the `frengor` set above, not `--set dev`). Each run was a
-free session (`geochal session`) with a Claude Haiku brain, not a `bench run` of
-`agent`. The tools were tuned on these same photos, so these are development numbers,
-not a held-out score.
+Scores are the average GeoGuessr score as a share of the top score, `exp(-km / 1492.7)`:
+0.80 is an error of about 330 km on every photo.
 
-- **First pass**, one run per photo (20 runs): within 1 km 4, within 25 km 7, within
-  100 km 9, within 200 km 13, within 750 km 15; CONFIRMED 2; median 130 km.
-- **All 51 runs** (reruns targeted the failed photos, and the tools changed between
-  runs): within 1 km 9, within 25 km 17, within 100 km 29, within 200 km 35; median
-  56 km.
-- **Best run per photo** (best of 1-6 runs): within 1 km 9 of 20 (7 of them CONFIRMED
-  to the exact panorama, 0-4 m off), within 25 km 10, within 100 km 15, within
-  200 km 18.
-- Every CONFIRMED across all 51 runs was within 4 m of the true spot: no false
-  CONFIRMED on this set.
-- A random 40-photo set from OSV-5M (not Street View) caps at region level.
+### One command, beside plain Sonnet
+
+`locate --quick` on 400 random photos that no version had seen, each answered once
+(2026-12-22). Plain Sonnet is the same model without this package: the same photo and one
+question ("Where was this photo taken? Give your best guess as coordinates"), no tools. The
+pass mark, an average above 0.80 on each of the first three sources, was written down and
+the code frozen before those 300 photos were drawn.
+
+| 100 photos each | tool | plain Sonnet | difference (95% interval) | within 1 / 25 / 200 / 750 km: tool | plain Sonnet |
+|---|---|---|---|---|---|
+| GeoGuessr locations (a public set) | 0.909 | 0.914 | -0.005 (-0.015 to +0.003) | 6 / 37 / 83 / 96 | 7 / 36 / 85 / 96 |
+| OpenStreetView-5M, its test photos | 0.834 | 0.827 | +0.007 (-0.005 to +0.022) | 5 / 28 / 66 / 88 | 4 / 23 / 66 / 86 |
+| random Street View points of the world | 0.845 | 0.848 | -0.003 (-0.026 to +0.022) | 2 / 11 / 61 / 89 | 2 / 11 / 62 / 90 |
+| Wikimedia Commons, outdoors, taken in December 2026 | 0.951 | 0.950 | +0.000 (-0.006 to +0.006) | 49 / 68 / 90 / 96 | 45 / 69 / 89 / 97 |
+| all 400 | 0.884 | 0.885 | -0.000 (-0.007 to +0.007) | 62 / 144 / 300 / 369 | 58 / 139 / 302 / 369 |
+
+- **On average the tool is worth plain Sonnet, no more.** It passes because the model is
+  good; asking it for a radius, other places and clues as well neither helps nor hurts.
+- What the look adds is its radius, which held the true place for 317 of the 400 (86, 82, 78
+  and 71 of 100, in the table's order).
+- An average over 100 photos is itself uncertain by 0.03 to 0.05 (OpenStreetView-5M: 0.78 to
+  0.88).
+- An earlier test on 300 other photos, with a longer question, scored 0.852 where plain
+  Sonnet had 0.861. The question was changed after it, hence this second test.
+- A model may have met the photos of a public set in its training. It cannot have met those
+  taken this month, and no list existed of the Street View points, which were drawn here.
+
+### The exact spot
+
+`locate` searches for the exact panorama by itself only when the look is sure, a radius of
+60 km or less: that was 27 of the 300 street photos above and 64 of the 100 Commons photos.
+**How often the search then finds the place on new photos has not been measured.**
+
+On development photos, on which the tools were tuned (73 official Street View frames, 29 of
+them with a sure look), `solve --near` alone, with all its time, gave the following (2026-12-23;
+16 of the 29 searches ran on slightly earlier versions; the later changes would not alter
+their verdicts):
+
+| the place is | photos | FOUND | LEAD | NONE |
+|---|---|---|---|---|
+| in the searched ~13 km tile | 18 | 11, at most 40 m off | 4, at most 41 m off | 3 |
+| outside it | 11 | 0 | 1, 94 m off | 10 |
+
+- **Beside plain Sonnet**, on the same 29 photos: its answer was within 100 m of the place for
+  1 and within 1 km for 8. The point FOUND, or the look where nothing was, is for 12 and 13.
+  The average score hardly shows this: 1 km costs 0.0007 of it.
+- No FOUND was wrong. On 10 photos with a bus, coach or camper van in view, searched about
+  4 km from their place, nothing was FOUND either; two ended as a LEAD without a sharp match,
+  0.9 and 2.1 km off.
+- **Photos of other cameras: no find yet.** The photos of the table are frames of Street View
+  itself. On four OpenStreetView-5M photos with a sure look nothing was found: two had no
+  official Street View in the tile, and for the other two the nearest panoramas compared, 120
+  to 130 m from the place, did not match.
+- In two of the three misses the place was not among the sampled panoramas; the third photo
+  was taken ten years before the current panorama, and nothing matched there.
+- These searches took 3 to 18 minutes, half of them under 7. A find whose look-alikes were not
+  all compared in time stays a LEAD: `solve`'s own limit of 17.5 minutes stopped two searches
+  (one of the four LEADs is one only for that reason), and the 20 minutes of a `locate` run
+  leave less.
+
+Before `locate` existed, free sessions (`geochal session`) with a Claude Haiku brain ran on
+20 of these photos, one per country: on the first try 4 of 20 ended within 1 km, 7 within
+25 km and 13 within 200 km; the best of up to 6 runs per photo was within 1 km for 9. All
+CONFIRMED answers of the 51 runs were within 4 m of the place.
 
 Where it is weak:
 
-- **Choosing the tile.** When the brain picks the right ~13 km tile with official
-  coverage, `solve` finds the exact panorama. Choosing that tile inside the right
-  country is the bottleneck: the `scan` look-alike ranking is near chance on generic
+- **Choosing the tile.** When the look is not sure, choosing the right ~13 km tile inside the
+  right country is the bottleneck: the `scan` look-alike ranking is near chance on generic
   rural scenes.
-- **Run-to-run spread.** Single runs vary a lot: the same photo has ended 0 m and
-  ~9,000 km off in different runs.
-- **Scope.** Only official Street View frames are measured.
+- **Photos taken away from the street.** `solve` and `scan` compare official Street View
+  only; `photospheres` can check users' 360 photos near a lead.
+- **Run-to-run spread.** Sessions vary a lot: the same photo has ended 0 m and ~9,000 km off
+  in different runs.
 
 ## Mapping to the Bellingcat toolbox
 
@@ -409,7 +533,8 @@ Where it is weak:
   right-angle turns with StreetCLIP; the turn is recorded by content hash, so `ocr`,
   `ris`, `sites` and the matcher all read the upright view.
 - A location is CONFIRMED only from a machine-checkable record; the agent cannot
-  promote a guess, and coordinates always come from a tool record. Rankings
+  promote a guess, and its coordinates come from a tool record. The first look is the one
+  model answer that keeps its own coordinates, always as a LEAD. Rankings
   (`scan`, `country`) give points a LEAD may copy, and pictures
   (`streetview`, `refsheet`, `footprints`, `render-skyline`) only propose places;
   neither ever confirms one.

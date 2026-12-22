@@ -4,7 +4,7 @@ One small interface: ``complete(messages, tools=None) -> {"text", ...}``.
 
 - ``opencode`` (default): the local OpenCode CLI, run non-interactively.
 - ``claude``: headless Claude Code (``claude -p``) on the owner's own Claude plan, isolated
-  from this project's instructions and memory (default model: haiku).
+  from this project's instructions and memory (default model: sonnet).
 - ``session``: an interactive agent session (e.g. a Claude Code subagent) is the brain:
   each turn's prompt goes to OUT/session/turn_NNN.prompt.txt and the loop waits for
   turn_NNN.reply.txt; images are listed by path for the session to open.
@@ -40,7 +40,7 @@ from ..util import cache_dir, thread_env
 # the multimodal OpenCode model a seeing brain uses when no --model is given
 OPENCODE_VISION_MODEL = "opencode/muse-ember-1.1-free"
 # the Claude model a `--llm claude` brain uses when no --model is given
-CLAUDE_MODEL = "haiku"
+CLAUDE_MODEL = "sonnet"
 VISION_BACKENDS = ("opencode", "claude", "session", "chat")
 # replies of `claude -p` that mean "try again later" rather than a broken request
 CLAUDE_RETRY_MARKERS = ("overloaded", "rate limit", "rate_limit", "529", "503", "timeout")
@@ -387,7 +387,7 @@ class ClaudeCodeLLM(BaseLLM):
                 + "Reply with the requested text (usually one JSON object) and nothing else.")
         line = json.dumps({"type": "user",
                            "message": {"role": "user", "content": blocks}})
-        return head + ("\n\n" + "\n\n".join(system) if system else ""), line + "\n"
+        return "\n\n".join(system) or head, line + "\n"
 
     def complete(self, messages, tools=None, attachments=None):
         try:

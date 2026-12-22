@@ -10,7 +10,7 @@ import math
 import sys
 import time
 
-from .clues.ranking import place_verdict
+from .clues.ranking import FOUND_MIN, place_verdict
 from .clues.vmatch import FRAC50_NEGATIVE_MAX as FRAC50_FAR_MAX, FRAC50_THRESHOLD, sharp
 from .providers.streetview_web import coverage_panos, search_panos
 from .sweep import VIEW_FOV, VIEW_SIZE, ViewCache
@@ -23,6 +23,12 @@ COARSE_SPACING_M = 40.0
 # 50-600 m away scores 0.10-0.20, the tile's background; no coarse budget short of every
 # panorama finds a peak that narrow, so a dense town tile needs a smaller box, not more.
 N_MAX_COARSE = 600
+# `solve --near`: a tile around a first look's answer. Rings, each twice as wide as the one before,
+# share the coarse round: 43 sure answers lay about as often in one as in the next. Replayed for
+# 30 looks with the place in the tile, a sampled panorama lay within 60 m of it in 20; 13 with the
+# same number spread evenly over as much of the tile as they cover at 320 m (2026-12-22)
+NEAR_HALF_DEG = 0.0599  # half of the largest tile a session may solve
+NEAR_RINGS_KM = (0.5, 1.0, 2.0, 4.0, math.inf)
 COARSE_HEADINGS = 4
 COARSE_FOV = 90.0
 COARSE_SIZE = (400, 300)
@@ -32,8 +38,18 @@ EXPAND_TOP = 30
 SEARCH_DENSE_TOP = 8
 SEARCH_DENSE_SPACING_M = 60.0
 STAGE_B_TOP = 300
+# of these the best 100 first; the rest only when refining those gave a FOUND under EARLY_TOP,
+# whose rivals they may be (no wrong pair has come near EARLY_TOP: see FOUND_MIN). On the
+# right tile the view of the place was among the first 45 (27 stored solves, 2026-12-22)
+STAGE_B_FIRST = 100
 EARLY_TOP = 0.05
 STAGE_C_RADIUS_M = 60.0
+# headings refined at every panorama of a spot, from the seed's own: with 45 degree steps all
+# round, half of the views looked away from what the seed had matched; replayed without them,
+# 40 stored refinements kept every verdict (2026-12-22)
+STAGE_C_TURNS = (-45.0, -15.0, 0.0, 15.0, 45.0)
+# ... but a low seed matched nothing, so its heading is no more than VPR's guess: all round
+LOW_SEED_TURNS = (-15.0, 15.0, *(45.0 * step for step in range(8)))
 STAGE_C_MIN = 0.002
 STAGE_C_CLUSTERS = 12
 STAGE_C_NEIGHBOUR_M = 80.0
@@ -44,7 +60,7 @@ LOW_SEED_PANOS = 10
 # ... and always every panorama within this: over 43 saved clusters the 10th-nearest lay at a
 # median 46 m but at 22-29 m in the densest 4, and the dev hit sat 26 m from its seed
 LOW_SEED_FLOOR_M = 30.0
-OLDER_CLUSTERS = 3  # the first clusters also refine their spot's older captures
+OLDER_CLUSTERS = 3  # at the first spots the older captures are refined too
 
 
 def thin_panos(panos, spacing=COARSE_SPACING_M):
@@ -77,7 +93,7 @@ def thin_panos(panos, spacing=COARSE_SPACING_M):
     return kept
 
 
-def adaptive_coarse(panos, n_max=N_MAX_COARSE, start=COARSE_SPACING_M):
+def adaptive_coarse(panos, n_max=N_MAX_COARSE, start=COARSE_SPACING_M, growth=2):
     """Thin at increasing spacing until the coarse set fits the budget.
 
     Invariant: every input pano is within the returned spacing of a coarse
@@ -86,9 +102,31 @@ def adaptive_coarse(panos, n_max=N_MAX_COARSE, start=COARSE_SPACING_M):
     spacing = start
     coarse = thin_panos(panos, spacing)
     while len(coarse) > n_max and spacing < 2560:
-        spacing *= 2
+        spacing *= growth
         coarse = thin_panos(panos, spacing)
     return coarse, spacing
+
+
+def near_box(lat, lon):
+    """"S,W,N,E" of the tile around a point."""
+    half = NEAR_HALF_DEG
+    return ",".join(f"{value:.5f}" for value in (max(lat - half, -90.0), max(lon - half, -180.0),
+                                                 min(lat + half, 90.0), min(lon + half, 180.0)))
+
+
+def near_coarse(panos, point):
+    """(coarse set, spacing of each ring) for a tile whose place is probably near ``point``:
+    every one of NEAR_RINGS_KM gets the same share, and what it leaves over the next ones."""
+    km = [haversine_km(*point, pano["lat"], pano["lon"]) for pano in panos]
+    coarse, spacings, inner = [], [], 0.0
+    for number, outer in enumerate(NEAR_RINGS_KM):
+        share = (N_MAX_COARSE - len(coarse)) // (len(NEAR_RINGS_KM) - number)
+        some, spacing = adaptive_coarse([pano for far, pano in zip(km, panos)
+                                         if inner <= far < outer], share, growth=2 ** 0.5)
+        coarse += some
+        spacings.append(round(spacing))
+        inner = outer
+    return coarse, spacings
 
 
 def expand_around(all_panos, top_panos, radius=EXPAND_RADIUS_M):
@@ -194,7 +232,7 @@ def merge_ranked(*rounds):
 
 def roma_frac50(session, paths, positions=None, early_exit=False, errors=None, extra=None,
                 deadline=None):
-    """frac50 per path from RoMa (chunked), with an optional early exit.
+    """frac50 per path from RoMa (chunked), with an optional early exit (:func:`_enough`).
 
     On a matcher failure (every view of a chunk fails once the GPU is lost), or once
     ``deadline`` (time.time()) has passed, the paths scored so far are returned and the reason
@@ -316,16 +354,18 @@ def verdict_reading(gate):
     """One line on what the verdict rests on (a benchmark run, 2026-12-12: a session read a
     LEAD whose top was 0.26 km off as no verdict and filed the country point, 56 km off)."""
     checks, top = gate["checks"], gate.get("top")
+    compared = gate.get("compared")
     if gate["verdict"] == "FOUND":
         return "FOUND: every check passed (top, two_view, far, sharp)"
     if gate["verdict"] == "NONE" or not top:
         # a pilot session (2026-12-13) read a NONE on a ring's best tile as evidence against
         # the region; the place was the ring's third tile, where solve finds it (7 m)
-        return (f"NONE: no view reached a match score of {FRAC50_THRESHOLD}. A NONE speaks "
-                "for this tile only (0.12 deg), never against its region: the place is often "
-                "a lower tile of the same scan, so solve the scan's next tile")
+        return (f"NONE: no view reached a match score of {FRAC50_THRESHOLD}"
+                + (f" ({compared})" if compared else "") + ". A NONE "
+                "speaks for this tile only (0.12 deg), never against its region: the place is "
+                "often a lower tile of the same scan, so solve the scan's next tile")
     failed = [key for key, passed in checks.items() if not passed]
-    why = {"top": f"the top's {top['frac50_masked']} is under {FRAC50_THRESHOLD}",
+    why = {"top": f"the top's {top['frac50_masked']} is under {FOUND_MIN}",
            "two_view": f"no other panorama within 80 m scored {FRAC50_THRESHOLD}",
            "far": (f"a row {gate.get('far_m')} m from the top scored {gate['far_max']}; "
                    f"the top's {top['frac50_masked']} must be 10x every row beyond 300 m"),
@@ -335,11 +375,14 @@ def verdict_reading(gate):
     else:
         text = (f"LEAD: failed {', '.join(failed)}: " + "; ".join(why[key] for key in failed)
                 if failed else "LEAD: every check passed, but no refinement ran")
-        text += f" (FOUND needs a top of {FRAC50_THRESHOLD} or more)"
+        text += f" (FOUND needs a top of {FOUND_MIN} or more)"
+    if compared:
+        text += f"; {compared}"
     if gate.get("stage_b_only"):
         text += "; these are stage B's rows: stage C refined nothing"
-    # a 0.0012 top is noise, and a diffuse one a foliage look-alike: neither is a point
-    if checks.get("top") and checks.get("sharp", True):
+    # a 0.0012 top is noise, and a diffuse one a foliage look-alike: neither is a point. One
+    # that is only too faint, with a second view and no look-alike, is
+    if failed == ["top"] or checks.get("top") and checks.get("sharp", True):
         text += ". The top panorama is a tool point: a LEAD may claim its coordinates"
     return text
 
@@ -359,25 +402,30 @@ def gated_rows(stage_b_rows, refined, clusters, low=False):
     return [{**row, "frac50_masked": row["frac50"]} for row in stage_b_rows], False
 
 
-def seed_clusters(rows):
-    """``(clusters, low)``: the stage-B rows stage C refines, best first and at least
-    STAGE_C_RADIUS_M apart: those at STAGE_C_MIN; with none, the best LOW_SEEDS rows that
-    scored at all (``low``). A benchmark photo (2026-12-12): on its true tile, 40 m thinning
-    sampled a panorama 25 m from the place (0.0006) and never the one at it (0.099)."""
-    def spread(candidates, limit=None):
-        kept = []
-        for row in candidates:
-            if any(haversine_km(row["lat"], row["lon"], other["lat"], other["lon"]) * 1000
-                   <= STAGE_C_RADIUS_M for other in kept):
-                continue
+def one_spot(a, b):
+    """Whether refining a seed at ``a`` reaches ``b``."""
+    return haversine_km(a["lat"], a["lon"], b["lat"], b["lon"]) * 1000 <= STAGE_C_RADIUS_M
+
+
+def covers(seed, row):
+    """Whether refining ``seed`` also looks at what this row saw: its spot, its direction."""
+    turned = abs((row["yaw"] - seed["yaw"] + 180) % 360 - 180)
+    return turned <= STAGE_C_TURNS[-1] and one_spot(seed, row)
+
+
+def seed_clusters(rows, beat=0.0):
+    """The stage-B rows (best first) stage C refines, none of them where a better one is
+    refined anyway (:func:`covers`): those at STAGE_C_MIN; with none, the best LOW_SEEDS rows
+    that scored more than ``beat`` (in a second pass the score of the find's seed: what matched
+    less is no rival). A benchmark photo (2026-12-12): on its true tile, 40 m thinning sampled
+    a panorama 25 m from the place (0.0006) and never the one at it (0.099)."""
+    kept = []
+    for row in rows:
+        wanted = row["frac50"] >= STAGE_C_MIN or (row["frac50"] > beat
+                                                  and len(kept) < LOW_SEEDS)
+        if wanted and not any(covers(other, row) for other in kept):
             kept.append(row)
-            if limit and len(kept) == limit:
-                break
-        return kept
-    clusters = spread(row for row in rows if row["frac50"] >= STAGE_C_MIN)
-    if clusters:
-        return clusters, False
-    return spread((row for row in rows if row["frac50"] > 0), LOW_SEEDS), True
+    return kept
 
 
 def strong_accept(rows):
@@ -388,12 +436,12 @@ def strong_accept(rows):
 
 
 def rival_unscored(clusters, log, top):
-    """Whether a look-alike spot, a seed other than ``top``'s own, was never refined, or only
-    in part: the gate's far check passes on a rival it never saw."""
+    """Whether a look-alike spot, a seed at another spot than ``top``'s, was never refined, or
+    only in part: the gate's far check passes on a rival it never saw."""
     whole = [entry["cluster"] for entry in log if 0 < entry["scored"] == entry["wanted"]]
+    own = [top] + [row for row in clusters if one_spot(top, row)]
     return any([row["lat"], row["lon"]] not in whole
-               and haversine_km(row["lat"], row["lon"], top["lat"], top["lon"]) * 1000
-               > STAGE_C_RADIUS_M for row in clusters)
+               and not any(one_spot(seed, row) for seed in own) for row in clusters)
 
 
 def older_near(cluster):
@@ -405,23 +453,28 @@ def older_near(cluster):
         return []
     return [{"panoid": pano["panoid"], "lat": pano["lat"], "lon": pano["lon"],
              "capture": pano.get("date")}
-            for pano in reply.get("older") or []
-            if haversine_km(cluster["lat"], cluster["lon"], pano["lat"], pano["lon"]) * 1000
-            <= STAGE_C_RADIUS_M]
+            for pano in reply.get("older") or [] if one_spot(cluster, pano)]
 
 
 def stage_c(clusters, tile_panos, cache, session, log=None, errors=None, deadline=None,
-            max_panos=None):
+            rows=()):
     """Dense refinement around the best stage-B rows.
 
-    For each cluster (cap STAGE_C_CLUSTERS): every tile pano within 60 m at 8
-    headings plus the two headings nearest the cluster heading at +-15 deg.
-    ``max_panos`` keeps only that many panoramas nearest each cluster, and any within
-    LOW_SEED_FLOOR_M (low seeds).
-    Returns the refined row table (best first).
+    For each cluster (at the best STAGE_C_CLUSTERS spots): every tile pano within 60 m at the
+    headings STAGE_C_TURNS from the cluster's own; a view that two of them share is scored
+    once a pass.
+    A cluster under STAGE_C_MIN matched nothing: LOW_SEED_TURNS, at the LOW_SEED_PANOS
+    panoramas nearest it and any within LOW_SEED_FLOOR_M.
+    Returns the refined row table (best first), with the ``rows`` refined before.
     """
-    rows = []
-    for number, cluster in enumerate(clusters[:STAGE_C_CLUSTERS]):
+    rows, frac, extra, spots = list(rows), {}, {}, []
+    for cluster in clusters:
+        new = not any(one_spot(seen, cluster) for seen in spots)  # else its other direction
+        if new:
+            if len(spots) == STAGE_C_CLUSTERS:
+                continue
+            spots.append(cluster)
+        low = cluster["frac50"] < STAGE_C_MIN
         if deadline is not None and time.time() > deadline:
             if errors is not None:
                 errors.append("out of time before every stage-C cluster was refined")
@@ -430,44 +483,41 @@ def stage_c(clusters, tile_panos, cache, session, log=None, errors=None, deadlin
             return haversine_km(cluster["lat"], cluster["lon"], pano["lat"], pano["lon"]) * 1000
         near = [pano for pano in tile_panos if metres(pano) <= STAGE_C_RADIUS_M]
         reach = STAGE_C_RADIUS_M
-        if max_panos and len(near) > max_panos:  # current panoramas only: older ones follow
+        if low and len(near) > LOW_SEED_PANOS:  # current panoramas only: older ones follow
             near = sorted(near, key=metres)
-            near = near[:max_panos] + [pano for pano in near[max_panos:]
-                                       if metres(pano) <= LOW_SEED_FLOOR_M]
+            near = near[:LOW_SEED_PANOS] + [pano for pano in near[LOW_SEED_PANOS:]
+                                            if metres(pano) <= LOW_SEED_FLOOR_M]
             reach = metres(near[-1])
-        if number < OLDER_CLUSTERS:  # the photo may be of an older capture of the spot
+        if new and len(spots) <= OLDER_CLUSTERS:  # the photo may be of an older capture
             known = {pano["panoid"] for pano in near}
             near += [pano for pano in older_near(cluster)
                      if pano["panoid"] not in known and metres(pano) <= reach]
-        headings = sorted({45.0 * k for k in range(8)}
-                          | {(cluster["yaw"] - 15) % 360, (cluster["yaw"] + 15) % 360})
+        headings = [(cluster["yaw"] + turn) % 360
+                    for turn in (LOW_SEED_TURNS if low else STAGE_C_TURNS)]
         tasks = [(pano, heading) for pano in near for heading in headings]
         fetched = fetch_views(tasks, cache)
         if errors is not None and not fetched:
             errors.append("no view of a spot could be downloaded")
         errors_before = len(errors) if errors is not None else 0
-        extra = {}
-        frac = roma_frac50(session, [item["path"] for item in fetched], errors=errors,
-                           extra=extra, deadline=deadline)
-        cluster_rows = []
-        for item in fetched:
+        fresh = [item for item in fetched if item["path"] not in frac]
+        frac.update(roma_frac50(session, [item["path"] for item in fresh], errors=errors,
+                                extra=extra, deadline=deadline))
+        scored = [frac[item["path"]] for item in fetched if item["path"] in frac]
+        for item in fresh:
             if item["path"] not in frac:
                 continue
-            cluster_rows.append({"lat": item["pano"]["lat"], "lon": item["pano"]["lon"],
-                                 "panoid": item["pano"]["panoid"], "yaw": item["yaw"],
-                                 "vpr_similarity": cluster.get("vpr_similarity"),
-                                 "frac50": frac[item["path"]],
-                                 "frac50_masked": frac[item["path"]],
-                                 **({"capture": item["pano"]["capture"]}
-                                    if item["pano"].get("capture") else {}),
-                                 **extra.get(item["path"], {})})
-        best_after = max((row["frac50"] for row in cluster_rows), default=0.0)
+            rows.append({"lat": item["pano"]["lat"], "lon": item["pano"]["lon"],
+                         "panoid": item["pano"]["panoid"], "yaw": item["yaw"],
+                         "vpr_similarity": cluster.get("vpr_similarity"),
+                         "frac50": frac[item["path"]], "frac50_masked": frac[item["path"]],
+                         **({"capture": item["pano"]["capture"]}
+                            if item["pano"].get("capture") else {}),
+                         **extra.get(item["path"], {})})
         if log is not None:
             log.append({"cluster": [cluster["lat"], cluster["lon"]],
-                        "before": cluster["frac50"], "after": round(best_after, 4),
+                        "before": cluster["frac50"], "after": round(max(scored, default=0.0), 4),
                         "panos": len(near), "wanted": len(tasks), "views": len(fetched),
-                        "scored": len(cluster_rows)})
-        rows.extend(cluster_rows)
+                        "scored": len(scored)})
         rows.sort(key=lambda row: -row["frac50"])
         if errors is not None and len(errors) > errors_before:
             break  # out of time, or the matcher is down
@@ -492,8 +542,22 @@ def fetch_views(tasks, cache, fov=VIEW_FOV, size=VIEW_SIZE, workers=24):
         return [row for row in pool.map(one, tasks) if row]
 
 
-def run(image, bbox, session, cache=None, deadline=None):
-    """Run the tile pipeline for one bbox; returns a result dict with numbers."""
+def scored_rows(groups, frac, extra):
+    """The views stage B scored as rows, the best match first; ``groups``: by view path."""
+    rows = []
+    for path, group in groups.items():
+        if path in frac:
+            similarity, yaw, _path = group["best"]
+            rows.append({"lat": group["pano"]["lat"], "lon": group["pano"]["lon"],
+                         "yaw": yaw, "panoid": group["pano"]["panoid"],
+                         "vpr_similarity": similarity, "frac50": frac[path],
+                         **extra.get(path, {})})
+    return sorted(rows, key=lambda row: -row["frac50"])
+
+
+def run(image, bbox, session, cache=None, deadline=None, near=None):
+    """Run the tile pipeline for one bbox; returns a result dict with numbers. ``near``: the
+    (lat, lon) in it where the place probably is, searched the most thoroughly."""
     cache = cache or ViewCache()
     downloads_before = cache.downloads
     timings = {}
@@ -510,7 +574,11 @@ def run(image, bbox, session, cache=None, deadline=None):
     stages = {"tile_panos": len(tile_panos)}
     tick("tiles")
 
-    coarse, spacing = adaptive_coarse(tile_panos)
+    if near:
+        coarse, spacing = near_coarse(tile_panos, near)
+        stages["ring_spacings_m"], spacing = spacing, max(spacing)
+    else:
+        coarse, spacing = adaptive_coarse(tile_panos)
     stages["coarse_spacing_m"] = spacing
     stages["coarse_panos"] = len(coarse)
     groups = fetch_headings(coarse, cache)
@@ -547,11 +615,10 @@ def run(image, bbox, session, cache=None, deadline=None):
         stages["fine_views"] = timings.get("fine_views", 0)
     stages["ranked_panos"] = len(ranked)
 
-    best_views = [group["best"] for group in ranked[:STAGE_B_TOP]]
-    positions = {view[2]: (group["pano"]["lat"], group["pano"]["lon"],
-                           group["pano"]["panoid"])
-                 for group, view in zip(ranked[:STAGE_B_TOP], best_views)}
-    all_paths = [view[2] for view in best_views]
+    groups = {group["best"][2]: group for group in ranked[:STAGE_B_TOP]}
+    positions = {path: (group["pano"]["lat"], group["pano"]["lon"], group["pano"]["panoid"])
+                 for path, group in groups.items()}
+    all_paths = list(groups)
     ordered = all_paths[:16]  # all accepts observed so far were in ranks 0-7
     if all_paths:
         first = positions[all_paths[0]]
@@ -560,37 +627,47 @@ def run(image, bbox, session, cache=None, deadline=None):
                                positions[path][0], positions[path][1]) * 1000 > 60][:10]
         ordered += far  # the far_max check needs some far views early
         ordered += [path for path in all_paths if path not in ordered]
-    extra = {}
-    frac = roma_frac50(session, ordered, positions=positions, early_exit=True, errors=errors,
-                       extra=extra, deadline=deadline)
-    timings["stage_b_roma"] = round(time.time() - clock, 1)
+
+    frac, extra, clusters, log, refined = {}, {}, [], [], []
+    timings.update(stage_b_roma=0.0, stage_c_roma=0.0)
+    for batch in (ordered[:STAGE_B_FIRST], ordered):
+        batch = [path for path in batch if path not in frac]  # an early exit leaves some out
+        clock = time.time()
+        scored = roma_frac50(session, batch, positions=positions, early_exit=not frac,
+                             errors=errors, extra=extra, deadline=deadline)
+        frac.update(scored)
+        cut = bool(errors)  # among views that were never ranked or scored may be a find's rivals
+        timings["stage_b_roma"] += round(time.time() - clock, 1)
+        clock = time.time()
+        seeds = seed_clusters([row for row in scored_rows(groups, scored, extra)
+                               if not any(covers(seed, row) for seed in clusters)],
+                              beat=clusters[0]["frac50"] if clusters else 0.0)
+        if seeds:
+            clusters += seeds
+            refined = stage_c(seeds, tile_panos, cache, session, log=log, errors=errors,
+                              deadline=deadline, rows=refined)
+        low_seeds = bool(clusters) and clusters[0]["frac50"] < STAGE_C_MIN
+        timings["stage_c_roma"] += round(time.time() - clock, 1)
+        rows = scored_rows(groups, frac, extra)
+        gate_rows, allow_found = gated_rows(rows, refined, clusters, low=low_seeds)
+        gate = place_verdict(gate_rows, allow_found=allow_found)
+        ended = not errors and strong_accept(refined)  # stopped by itself on a strong match
+        if errors:  # out of time, or the matcher is down
+            cut = cut or len(frac) < len(ordered)
+            break
+        found = gate["verdict"] == "FOUND"
+        faint = found and gate["top"]["frac50"] < EARLY_TOP  # its rivals may be among the rest
+        faded = not found and not ended and _enough(frac, positions)  # it stopped stage B early
+        if not (faint or faded):
+            break
+    stage_b_summary = summarize(rows)
+    stages["stage_b_views"] = len(rows)
+    result = {"image": image, "bbox": bbox, "stages": stages,
+              "stage_b_summary": {key: stage_b_summary[key]
+                                  for key in ("verdict", "neighbour_ok", "far_max")}}
     timings["stage_b_pairs"] = len(frac)  # scored, not queued (a timeout scores fewer)
     timings["stage_b_s_per_pair"] = round(timings["stage_b_roma"] / max(1, len(frac)), 2)
-    clock = time.time()
-    rows = []
-    for group in ranked[:STAGE_B_TOP]:
-        similarity, yaw, path = group["best"]
-        if path not in frac:
-            continue
-        rows.append({"lat": group["pano"]["lat"], "lon": group["pano"]["lon"],
-                     "yaw": yaw, "panoid": group["pano"]["panoid"],
-                     "vpr_similarity": similarity, "frac50": frac[path],
-                     **extra.get(path, {})})
-    rows.sort(key=lambda row: -row["frac50"])
-    stages["stage_b_views"] = len(rows)
-    result = {"image": image, "bbox": bbox, "stages": stages, "rows": rows}
-    stage_b_summary = summarize(rows)
-    result["stage_b_summary"] = {key: stage_b_summary[key]
-                                 for key in ("verdict", "neighbour_ok", "far_max")}
-    clusters, low_seeds = seed_clusters(rows)
-    cut = bool(errors)  # views never ranked, or never scored by stage B
-    log = []
-    refined = []
     if clusters:
-        started = time.time()
-        refined = stage_c(clusters, tile_panos, cache, session, log=log, errors=errors,
-                          deadline=deadline, max_panos=LOW_SEED_PANOS if low_seeds else None)
-        timings["stage_c_roma"] = round(time.time() - started, 1)
         timings["stage_c_pairs"] = sum(entry["scored"] for entry in log)
         timings["stage_c_s_per_pair"] = round(
             timings["stage_c_roma"] / max(1, timings["stage_c_pairs"]), 2)
@@ -599,22 +676,25 @@ def run(image, bbox, session, cache=None, deadline=None):
             stages["stage_c_low_seeds"] = True
         stages["stage_c_rows"] = len(refined)
         stages["stage_c_log"] = log
-        if gated_rows(rows, refined, clusters, low=low_seeds)[1]:
+        if allow_found:
             rows = refined  # else stage B's rows stay in the output (noise refined)
     stages["downloads"] = cache.downloads - downloads_before
     timings["model_load"] = getattr(session, "load_seconds", None)
     stages["timings"] = timings
     result["timings"] = timings
-    gate_rows, allow_found = gated_rows(rows, refined, clusters, low=low_seeds)
-    gate = place_verdict(gate_rows, allow_found=allow_found)
     gate["stage_b_only"] = bool(clusters) and not refined and not low_seeds
-    ended = not errors and strong_accept(refined)  # stopped by itself on a strong match
     if gate["verdict"] == "FOUND" and not ended and (
             cut or rival_unscored(clusters, log, gate["top"])):
         gate.update(verdict="LEAD", rivals_unscored=True)
         result["rivals_unscored"] = True
-    # the verdict and its reading go first, ahead of the long row list
-    head = {"verdict": gate["verdict"], "reading": verdict_reading(gate)}
+    elif (gate["verdict"] == "LEAD" and allow_found
+          and all(gate["checks"][key] for key in ("top", "two_view", "sharp"))):
+        result["look_alike"] = True  # refined, and only the far check failed
+    if len(frac) < len(ordered):
+        gate["compared"] = (f"{len(frac)} of {len(ordered)} ranked views were compared, the "
+                            "most similar first")
+    # these go first, ahead of the long lists: a brain may see only the first 1200 characters
+    head = {"verdict": gate["verdict"], "reading": verdict_reading(gate), "top": gate["top"]}
     if errors:
         # Without this a matcher crash reads as verdict NONE, i.e. "region ruled out".
         scored = (timings.get("stage_b_pairs") or 0) + (timings.get("stage_c_pairs") or 0)
@@ -623,7 +703,7 @@ def run(image, bbox, session, cache=None, deadline=None):
         if len(errors) > 1:
             result["errors"] = errors
     result = {**head, **result, "rows": rows}
-    result.update({"top": gate["top"], "neighbour_ok": gate["checks"]["two_view"],
+    result.update({"neighbour_ok": gate["checks"]["two_view"],
                    "far_max": gate["far_max"], "far_m": gate["far_m"],
                    "margin": gate["margin"], "neighbour_max": gate["neighbour_max"],
                    "gate_checks": gate["checks"]})

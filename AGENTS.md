@@ -25,7 +25,8 @@ attachment (`--text-only`) every fact comes from a tool output.
    "corridor: Lindenau halt 3/4, partial", "country: Peru 0.41".
 3. `country` (StreetCLIP) is a region hint, never a location.
 4. Prefer the cheapest test that can kill a hypothesis.
-5. **CONFIRMED** needs >= 2 accepted references of one site AND no unscored
+5. An answer is a **LEAD** (the best place known, with a radius) unless it is
+   **CONFIRMED**, which needs >= 2 accepted references of one site AND no unscored
    rival. Only these records give it:
    - `corridor` verdict FOUND (>= 2 accepted, no other site passed, nothing
      unlisted);
@@ -68,7 +69,7 @@ python -m geochallenge reverse --lat LAT --lon LON
 python -m geochallenge wikipedia --lat LAT --lon LON
 python -m geochallenge commons --lat LAT --lon LON --radius 400 --limit 20
 python -m geochallenge osm --lat LAT --lon LON --radius 250 --tag amenity=cafe
-python -m geochallenge corridor IMAGE --clue "TOWN 1" --clue "TOWN 2" --country CC --out OUT/corridor   # ~10-12 min
+python -m geochallenge corridor IMAGE --clue "TOWN 1" --clue "TOWN 2" --country CC --out OUT/corridor   # ~10-20 min
 python -m geochallenge pano --lat LAT --lon LON --radius 1000   # is there official Street View here (a second)
 python -m geochallenge streetview --lat LAT --lon LON --out OUT/sv1   # save its views to look at (or --panoid ID)
 python -m geochallenge photospheres IMAGE --lat LAT --lon LON --out OUT/ps   # user 360 photos within 500 m of a lead (~2-5 min); a photo from a rooftop, rampart or viewpoint is invisible to Street View (solve, scan): centre it on where the camera stood, not on the landmark in view
@@ -123,6 +124,19 @@ region table, with no same-named rival as prominent elsewhere, is a LEAD:
 read or partial, 100 km; a guess or a bare `towns` entry is not read). Run it without
 `--limit`: fewer hits could hide a namesake. It ranks below `ris_match_lead`, above a
 site margin. A written name is often a destination: it never confirms.
+
+## First look
+
+In `locate` and `agent --llm claude`, a model says where the photo was taken before any tool
+runs (`OUT/estimate.json`, FIRST LOOK in the prompt). Its best guess is the run's LEAD
+until a tool finds better: a CONFIRMED record or the photo's own GPS always replaces it; a site
+lead within 200 km (or the look's radius if wider) of a likely place of the look; your claim
+only inside the look's radius, at a point a tool gave (not a country city or a scanned tile).
+When that radius is 60 km or less, the run has already solved the tile around the answer if it
+had a GPU and the time (`solve --near`, listed with the runs from your inventory). So use the
+tools to find the exact spot, not to argue about the country: `scan --area` around the answer,
+then one `solve` on the best tile no solve has covered. A free session has no such look: you
+are the one who looks.
 
 ## OCR text
 

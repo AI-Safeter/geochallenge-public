@@ -367,7 +367,7 @@ class TestRun(unittest.TestCase):
         session = manifest["sessions"][0]
         self.assertIn("commit", session)
         self.assertIn("dirty", session)
-        self.assertEqual(session["status"], "complete")
+        self.assertEqual((session["status"], session["first_look"]), ("complete", "sonnet"))
         self.assertEqual(session["args"]["max_steps"], 7)
         self.assertTrue(session["started"] and session["ended"])
         # resume: nothing left to run, a second session is recorded
@@ -498,6 +498,10 @@ class TestRun(unittest.TestCase):
                          ["--text-only", "--prelude=exif,ocr", "--llm-timeout", "9"])
         with self.assertRaises(ValueError):
             run.brain_kind("claude", "--llm opencode")
+        for brain, agent_args, model in (
+                ("claude", "", "sonnet"), ("claude", "--look none", None), ("opencode", "", None),
+                ("claude", "--look opus", "opus"), ("claude", "--text-only", None)):
+            self.assertEqual(run.first_look(brain, agent_args), model, (brain, agent_args))
         env = run.child_env("/c", base={"A": "1", "LEAK": "/r/runs/bench_truth/x"})
         self.assertNotIn("LEAK", env)
         self.assertEqual(env["GEOCHALLENGE_CACHE"], "/c")
@@ -512,6 +516,7 @@ class TestRun(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("2 selected, 0 done, 2 to run", text)
         self.assertIn("outer timeout 1800 s", text)
+        self.assertIn("first look sonnet", text)  # its answer is part of what a run measures
         self.assertEqual(self.calls(), [])
         self.assertFalse(os.path.exists(sets.run_dir("p", self.root)))
         self.assertFalse(os.path.exists(sets.run_cache("p", self.root)))
@@ -642,8 +647,8 @@ class TestScore(unittest.TestCase):
         self.image(name, "s10", "CONFIRMED", km=50.0, kind="solver_found",
                    log="[opencode] WARNING: m ran tools ['bash', 'read'] although ...")
         with open(os.path.join(sets.run_dir(name, self.root), "manifest.json"), "w") as handle:
-            json.dump(manifest or {"set": "dev", "sessions": [{"args": {"max_steps": 12},
-                                                               "commit": "abc"}]}, handle)
+            json.dump(manifest or {"set": "dev", "sessions": [
+                {"args": {"max_steps": 12}, "commit": "abc", "first_look": "sonnet"}]}, handle)
 
     def score(self, **kwargs):
         lines = []
@@ -662,6 +667,7 @@ class TestScore(unittest.TestCase):
     def test_exact_metrics_invalid_runs_and_no_coordinates(self):
         self.make_run()
         summary, report = self.score()
+        self.assertIn("; first look sonnet", report)
         rows = {row["sid"]: row for row in summary["rows"]}
         kms = {sid: score.haversine_km(BASE_LAT, BASE_LON, *east(km))
                for sid, km in (("s00", 0.0), ("s01", 3.0), ("s02", 50.0), ("s03", 100.0),

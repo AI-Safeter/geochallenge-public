@@ -59,12 +59,13 @@ class TestClaudeBrain(unittest.TestCase):
         command = call["command"]
         self.assertEqual(command[command.index("--tools") + 1], "")
         self.assertEqual(command[command.index("--setting-sources") + 1], "")
-        self.assertEqual(command[command.index("--model") + 1], "haiku")
+        self.assertEqual(command[command.index("--model") + 1], "sonnet")
         for flag in ("-p", "--strict-mcp-config", "--no-session-persistence"):
             self.assertIn(flag, command)
         self.assertEqual(call["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
         self.assertEqual(call["cwd"], self.brain)
-        self.assertIn("RULES", command[command.index("--system-prompt") + 1])
+        # as it is: with a line of our own in front, the first look was not the one we measured
+        self.assertEqual(command[command.index("--system-prompt") + 1], "RULES")
         self.assertEqual(reply["text"], '{"action": "run"}')
         self.assertEqual((reply["backend"], reply["model"], reply["cost_usd"]),
                          ("claude", "claude-haiku-5-5", 0.0012))
@@ -124,7 +125,7 @@ class TestClaudeBrain(unittest.TestCase):
     def test_make_llm_allows_a_seeing_claude_brain(self):
         brain = llm.make_llm("claude", vision=True)
         self.assertIsInstance(brain, llm.ClaudeCodeLLM)
-        self.assertEqual(brain.model, "haiku")
+        self.assertEqual(brain.model, "sonnet")
         self.assertEqual(llm.make_llm("claude", model="sonnet").model, "sonnet")
 
 

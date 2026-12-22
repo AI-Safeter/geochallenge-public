@@ -115,6 +115,13 @@ def brain_kind(llm=None, agent_args=""):
     return kind.split(":", 1)[0]
 
 
+def first_look(brain, agent_args=""):
+    """The model of the run's first look (estimate.py), or None: part of what a run measures."""
+    from ..cli import look_model
+    tokens = agent_tokens(agent_args)
+    return None if "--text-only" in tokens else look_model(_option(tokens, "--look"), brain)
+
+
 def parse_final_text(text):
     """The agent's final answer from its stdout: the whole text, else the last JSON line."""
     text = (text or "").strip()
@@ -150,7 +157,8 @@ def llm_failure(final):
     thought = str(final.get("thought") or "")
     if thought.startswith("LLM failed"):
         return thought
-    return None
+    lost = str(final.get("no_look") or "")  # the brain went on without it: another test
+    return lost if lost.startswith(("out of quota", "LLM failed")) else None
 
 
 def is_quota(text):
@@ -444,7 +452,7 @@ def _write_json(path, data):
     os.replace(tmp, path)
 
 
-def _plan(set_name, total, sids, states, folder, cache, brain, llm, model, max_seconds,
+def _plan(set_name, total, sids, states, folder, cache, brain, llm, model, look, max_seconds,
           max_steps, outer_timeout, commit, dirty, example, warnings):
     todo = [sid for sid in sids if states[sid] != "done"]
     lines = [
@@ -455,7 +463,7 @@ def _plan(set_name, total, sids, states, folder, cache, brain, llm, model, max_s
         f"  cache      {cache} (GEOCHALLENGE_CACHE, shared within the run; its overpass/ "
         f"links to the machine's)",
         f"  brain      {brain}" + (f" ({llm})" if llm and llm != brain else "")
-        + (f", model {model}" if model else ""),
+        + (f", model {model}" if model else "") + f", first look {look or 'none'}",
         f"  budget     --max-seconds {max_seconds:g} --max-steps {max_steps} (prelude tools "
         f"count as steps); outer timeout {outer_timeout:g} s; worst case "
         f"{len(todo) * outer_timeout / 3600:.1f} h",
@@ -477,6 +485,7 @@ def run_bench(set_name, name, root=None, limit=None, only=None, agent_args="",
     sids = sets.select(images, only=only, limit=limit)
     folder, cache = sets.run_dir(name, root), sets.run_cache(name, root)
     brain = brain_kind(llm, agent_args)
+    look = first_look(brain, agent_args)
     outer_timeout = float(outer_timeout or max_seconds + OUTER_GRACE)
     commit, dirty = code_state()
     states = {sid: image_state(os.path.join(folder, sid)) for sid in sids}
@@ -518,7 +527,7 @@ def run_bench(set_name, name, root=None, limit=None, only=None, agent_args="",
                             "downloads or scored runs exist inside the repository "
                             f"({', '.join(present)}): a reply with tools_used makes that "
                             "image invalid")
-    log(_plan(set_name, len(images), sids, states, folder, cache, brain, llm, model,
+    log(_plan(set_name, len(images), sids, states, folder, cache, brain, llm, model, look,
               max_seconds, max_steps, outer_timeout, commit, dirty, example, warnings))
     if brain == "opencode":
         fresh, text = quota_status(root, quota_hours, log_path=opencode_log)
@@ -534,7 +543,8 @@ def run_bench(set_name, name, root=None, limit=None, only=None, agent_args="",
     for note in share_machine_state(cache, root):
         log(f"  WARNING    {note}")
     session = {"started": _iso(), "ended": None, "commit": commit, "dirty": dirty,
-               "brain": brain, "status": "running", "missing_helpers": helpers,
+               "brain": brain, "first_look": look, "status": "running",
+               "missing_helpers": helpers,
                "args": {"set": set_name, "limit": limit, "only": only,
                         "agent_args": agent_args, "max_seconds": max_seconds,
                         "max_steps": max_steps, "llm": llm, "model": model,

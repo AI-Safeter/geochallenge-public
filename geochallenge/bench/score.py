@@ -38,7 +38,7 @@ BANDS_KM = (0.1, 1, 5, 25, 200, 750, 2500)
 PUBLIC_MIN_N = 5  # fewer valid images: the median and score means are one image's distance
 EXACT_ROW_KEYS = ("km", "geoscore", "log_score")
 LOG_SCORE_KM = 20000.0
-BRAIN_PHASES = ("thought", "parse_error")
+BRAIN_PHASES = ("thought", "parse_error", "estimate")  # the first look is a call too
 TOOLS_WARNING = re.compile(r"\[(?:opencode|claude)\] WARNING: .* ran tools (\[[^\]]*\])")
 
 
@@ -89,10 +89,11 @@ def trace_stats(entries, log_text=""):
     calls, errors, cost, used, commands = 0, 0, 0.0, [], []
     for entry in entries:
         phase = entry.get("phase")
-        if phase in BRAIN_PHASES or (phase == "final" and ("backend" in entry
-                                                           or "model" in entry)):
+        if (phase in BRAIN_PHASES or (phase == "final" and ("backend" in entry
+                                                            or "model" in entry))
+                or (phase == "estimate_error" and "reply" in entry)):  # it named no place
             calls += 1
-        if phase == "llm_error":
+        if phase in ("llm_error", "estimate_error"):  # the second: no first look, tools alone
             errors += 1
         cost += _number(entry.get("cost_usd")) or 0.0
         for tool in entry.get("tools_used") or []:
@@ -492,6 +493,7 @@ def render(set_name, name, summary, manifest, exact=False):
                      + f"; brain {last.get('brain')}"
                      + (f" {last['args'].get('model')}" if (last.get("args") or {})
                         .get("model") else "")
+                     + (f"; first look {last['first_look']}" if last.get("first_look") else "")
                      + f"; sessions {len(sessions)}")
     lines.append(f"- images: {summary['images_in_set']} in the set, {len(rows)} run, "
                  f"{head['n_valid']} valid, {len(rows) - head['n_valid']} invalid (excluded), "

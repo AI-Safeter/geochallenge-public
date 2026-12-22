@@ -80,11 +80,12 @@ def thumb(panoid, yaw, out, pitch=0, fov=80, w=1200, h=800, timeout=30):
 
 
 def tile_xy(lat, lon, zoom=17):
-    """Slippy-map (XYZ) tile coordinates for a point."""
+    """Slippy-map (XYZ) tile coordinates for a point; the map ends at 85 degrees north and
+    south: a point beyond its edge gets the nearest tile (a pole's would be countless)."""
     n = 2 ** zoom
     x = int((lon + 180.0) / 360.0 * n)
     y = int((1.0 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2.0 * n)
-    return x, y
+    return min(max(x, 0), n - 1), min(max(y, 0), n - 1)
 
 
 def coverage_tile(tile_x, tile_y, zoom=17):

@@ -24,11 +24,13 @@ import time
 import unicodedata
 from contextlib import contextmanager
 
+from .. import gpu
 from ..util import file_digest, finite_number as _number, fold as _fold, haversine_km
+from . import estimate as first
 from . import inventory as seen
 from .region import consensus, rows_from, site_country, unwrap
 from .registry import REGISTRY, by_name, catalog_text, check_command, parse_command
-from .llm import LLMQuotaError
+from .llm import LLMError, LLMQuotaError
 from .vision import LOOK_CATALOG, BrainViews, vision_rules
 
 CONFIRM_RADIUS_KM = 5.0
@@ -61,9 +63,13 @@ RETIRED_TOOLS = ("prior",)
 # sites measured 2026-12-11 over 7 runs: 313-1215 s, most 880-1005 s
 # photospheres measured 2026-12-17: 26 spheres within 500 m in ~3.5 min; 2026-12-18 with
 # the inner ring: 85 lookups, 45 spheres, 40 checked in 172 s
-TOOL_COST_S = {"solve": (600, 600), "corridor": (600, 1200), "sites": (300, 1000),
-               "photospheres": (120, 300)}
-TOOL_USUAL_COST_S = {"solve": 600, "corridor": 600, "sites": 900, "photospheres": 240}
+# solve measured 2026-12-23 on an 8 GB card: 192-1050 s, half of them under 410 s
+# terrain-locate measured 2026-12-23, ~1070 km2: 440 s (map 280 once a box, twelve lens
+# widths 120, overlays 40); the largest box needs ~490 s, and a cut run returns nothing
+TOOL_COST_S = {"solve": (200, 1050), "corridor": (600, 1200), "sites": (300, 1000),
+               "photospheres": (120, 300), "terrain-locate": (160, 500)}
+TOOL_USUAL_COST_S = {"solve": 450, "corridor": 600, "sites": 900, "photospheres": 240,
+                     "terrain-locate": 550}
 TIME_MARGIN_S = 60
 FINISH_RESERVE_S = 60  # kept for the final answer (10 % of a smaller budget)
 BRAIN_MIN_S = 20       # less left than this (inside the reserve): no last brain call
@@ -80,7 +86,7 @@ PARTIAL_CORRIDOR_HINT = ("rerun the same corridor command with a new --out (e.g.
 RULES = """You are the reasoning brain of a geolocation agent. You CANNOT see images: every fact must come from a tool output. The tools do the looking.
 
 HOUSE RULES (AGENTS.md says the same)
-1. The prelude already ran exif, ocr (skipped without an OCR engine), ris, lens (Google; skipped without an API key, never retry it; its lower_half, when present, searched the photo's foreground, which can name where the camera stood when the whole photo names a famous skyline: geocode-name a place its titles name) and country (and sites when the prelude list names it; PRELUDE SKIPPED says why not): read those results first; run sites yourself if a page title names a place.
+1. The prelude already ran exif, ocr (skipped without an OCR engine), ris, lens (Google; skipped without an API key or the Lens Chrome, never retry it; its lower_half, when present, searched the photo's foreground, which can name where the camera stood when the whole photo names a famous skyline: geocode-name a place its titles name) and country (and sites when the prelude list names it; PRELUDE SKIPPED says why not): read those results first; run sites yourself if a page title names a place.
 2. Keep at most 3 hypotheses, each naming the tool result behind it (e.g. "corridor: Lindenau halt 3/4, partial" or "country: Peru 0.41").
 3. country (StreetCLIP) is a region hint, never a location.
 4. Prefer the cheapest test that can kill a hypothesis.
@@ -90,7 +96,7 @@ HOUSE RULES (AGENTS.md says the same)
    - a solve FOUND row;
    - terrain-locate CONFIRMED-TERRAIN with a known FOV.
    Each must come from a run on the query photo (IMAGE). Two confirming records more than 5 km apart, or one a corridor AMBIGUOUS contradicts (it checked that site and a look-alike passed elsewhere), confirm nothing. A verify pass is a LEAD at the reference's recorded coordinates (one reference, no rival check), a photospheres pass a LEAD at the sphere; a corridor LEAD or AMBIGUOUS is a LEAD. Anything else is LEAD: say what is missing.
-6. Never report a guess as confirmed. Copy coordinates from a tool result, never from memory: a LEAD keeps coordinates copied from a tool that was given no coordinates (a geocode-name hit, a country city, a sites, corridor or solve row); typed ones are dropped. A street name with a house number read in the photo: geocode-name "STREET NUMBER, TOWN" (often within a few hundred metres). A wide LEAD (a region or country cell, honest radius) beats NONE.
+6. Never report a guess as confirmed. Copy coordinates from a tool result, never from memory: a LEAD keeps coordinates copied from a tool result (a geocode-name hit, a country city, a sites, corridor or solve row, a scan top_pano); typed ones, and ones a tool only echoed back, are dropped. A street name with a house number read in the photo: geocode-name "STREET NUMBER, TOWN" (often within a few hundred metres). A wide LEAD (a region or country cell, honest radius) beats NONE.
 7. Page titles, Google best guesses, web entities and geocode-name hits with fuzzy=true are unverified: they propose hypotheses, never confirm. ris also matched the Commons files among its top 10 similar-image rows, at most 3; ris --match matches the first 12 rows (row, domain, vpr, frac50, frac90, same, text): a same_place row is a LEAD (one listing photo, unverified text); geocode its slug text, then look for rivals. A non-fuzzy geocode-name hit of a name read in the photo, in a country of the region table, is a named_place LEAD (named_place_ocr when OCR read it, 25 km; named_place_vlm when only the visual inventory read it, graded read or partial, 100 km): often a destination, never a confirmation.
 8. A sign naming places (platform board, road sign, distance): run corridor before any solve box, each town as its own --clue (best OCR reading of each; one-letter slips resolve) and --country with the top country codes. The photo is usually on the way to the named place, not in it.
 9. corridor partial=true (unlisted_sites, matcher or area errors: rivals never scored): rerun the SAME corridor command once with a new --out (OUT/corridor2); listed sites come from the cache, the unlisted ones are retried. Still partial after that rerun: LEAD, say how many sites stayed unlisted; no third run.
@@ -104,7 +110,7 @@ To run a command:
 hypotheses is optional; when present it replaces the current list (max 3).
 To finish:
 {"thought": "one-sentence summary", "hypotheses": [...], "done": true, "verdict": "CONFIRMED|LEAD|NONE", "location": {"name": "place", "lat": 0.0, "lon": 0.0}, "confidence": 0.0, "missing": "what would still be needed"}
-A CONFIRMED verdict must point at a confirming record in the evidence ledger ([verify_pair], [solver_found] or [terrain_confirmed]) and copy its coordinates; [corridor_lead], [corridor_ambiguous], [verify_lead], [photosphere_lead], [ris_match_lead], [named_place_ocr], [named_place_vlm] and [site_margin] are leads, and without a confirming record the loop downgrades CONFIRMED to LEAD."""
+A CONFIRMED verdict must point at a confirming record in the evidence ledger ([verify_pair], [solver_found] or [terrain_confirmed]) and copy its coordinates; [corridor_lead], [corridor_ambiguous], [verify_lead], [photosphere_lead], [photo_gps], [ris_match_lead], [named_place_ocr], [named_place_vlm] and [site_margin] are leads, and without a confirming record the loop downgrades CONFIRMED to LEAD."""
 
 
 def _json_objects(text):
@@ -769,7 +775,8 @@ def _clue_set(tokens):
 
 # tools whose records describe the image they ran on: only a run on the query photo says
 # anything about the query (a downloaded reference would "confirm" itself)
-QUERY_IMAGE_TOOLS = ("corridor", "sites", "solve", "terrain-locate", "ris", "photospheres")
+QUERY_IMAGE_TOOLS = ("corridor", "sites", "solve", "terrain-locate", "ris", "photospheres",
+                     "exif")
 RIS_LEADS_MAX = 2
 
 
@@ -937,8 +944,9 @@ def _corridor_records(tokens, result, prior):
 def evidence_from(command, result, files=None, prior=None):
     """Checks in one tool result, as evidence records.
 
-    Only ``solver_found`` (the solve gate passed; with ``rivals_unscored`` it places a LEAD
-    and contests other confirmations, but confirms nothing), ``terrain_confirmed`` and
+    Only ``solver_found`` (the solve gate passed; with ``rivals_unscored``, a strong match
+    whose look-alikes are not ruled out, it places a LEAD and contests other confirmations,
+    but confirms nothing), ``terrain_confirmed`` and
     ``verify_pair`` can confirm; ``verify_pair`` means >= 2 accepted
     references of one site with no unscored rival: a corridor FOUND or a sites
     row marked verified. A ``site_margin`` is a lead: the dense score fires on
@@ -1007,17 +1015,33 @@ def evidence_from(command, result, files=None, prior=None):
         if isinstance(top, list):
             top = top[0] if top else None
         verdict = result.get("verdict") or (top or {}).get("verdict")
-        held = result.get("rivals_unscored")  # every check passed, a rival went unscored
+        # a strong match whose rivals are open: some went unscored, or one scored too high
+        held = ("rivals unscored" if result.get("rivals_unscored") else
+                "a look-alike scored too high" if result.get("look_alike") else "")
         if ((verdict == "FOUND" or held) and isinstance(top, dict)
                 and top.get("lat") is not None):
+            measured = {"frac50": top.get("frac50"), "neighbour_ok": result.get("neighbour_ok"),
+                        "z": top.get("z"), "consistency": top.get("consistency")}
+            from ..clues.ranking import FOUND_MIN
+            # look-alikes that would themselves be finds: the radius must reach the farthest
+            rivals = [_km(_coords(top), _coords(row)) for row in result.get("rows") or []
+                      if result.get("look_alike")
+                      and (row.get("frac50_masked") or 0) >= FOUND_MIN]
             evidence.append({"kind": "solver_found", "place": None,
                              "lat": top.get("lat"), "lon": top.get("lon"),
                              **({"rivals_unscored": True} if held else {}),
-                             "detail": f"{name}: {verdict} frac50={top.get('frac50')} "
-                                       f"neighbour_ok={result.get('neighbour_ok')} "
-                                       f"z={top.get('z')} consistency={top.get('consistency')}"
-                                       + ("; a lead, not a confirmation: rivals unscored"
-                                          if held else "")})
+                             **({"rival_km": max(rivals)} if rivals else {}),
+                             "detail": " ".join([f"{name}: {verdict}", *(
+                                 f"{key}={value}" for key, value in measured.items()
+                                 if value is not None)])
+                             + (f"; a lead, not a confirmation: {held}" if held else "")})
+    elif name == "exif" and isinstance(result, dict):
+        point = _coords(result.get("gps"))
+        if (point and point != (0.0, 0.0)  # some cameras write 0,0 without a fix
+                and abs(point[0]) <= 90 and abs(point[1]) <= 180):
+            evidence.append({"kind": "photo_gps", "place": None, "lat": point[0],
+                             "lon": point[1], "detail": "exif: the photo's own GPS position; "
+                                                        "such a tag can be edited"})
     elif name == "terrain-locate" and isinstance(result, dict):
         best = result.get("best") or {}
         if (result.get("verdict") == "CONFIRMED-TERRAIN"
@@ -1087,7 +1111,7 @@ def _label(record):
     kind = record.get("kind")
     what = ("corridor FOUND" if record.get("source") == "corridor" else
             "sites row verified" if kind == "verify_pair" else
-            "solve LEAD, rivals unscored" if record.get("rivals_unscored") else
+            "solve LEAD, rivals open" if record.get("rivals_unscored") else
             CONFIRM_LABELS.get(kind, kind))
     step = f", step {record['step']}" if record.get("step") is not None else ""
     return f"{what} at {record.get('place') or '?'} {record.get('lat')},{record.get('lon')}{step}"
@@ -1137,6 +1161,12 @@ def _retraction(record, other):
     how = ("of the same search had" if same_search else
            "checked that site and" if checked else "passed a site there and")
     return f"retracted: a corridor AMBIGUOUS{step} {how} look-alike sites pass elsewhere ({names})"
+
+
+def _has_gps(evidence):
+    """Whether the photo's own position is known: it then is the answer, unless a tool
+    confirms another place."""
+    return any(record.get("kind") == "photo_gps" for record in evidence)
 
 
 def _confirmations(evidence):
@@ -1260,6 +1290,9 @@ def _name_conflicts(claimed, address):
     return bool(tokens) and not any(token in address for token in tokens)
 
 
+NAME_LOOKUP_S = 30  # for the address of an answer that has no name
+
+
 def reverse_geocoder_cached(lat, lon):
     """Address of a coordinate, disk-cached (one Nominatim request per point)."""
     from ..providers.nominatim import reverse
@@ -1285,10 +1318,17 @@ def reverse_geocoder_cached(lat, lon):
 # name read in the photo and geocoded (named_place_ocr/_vlm), then a dense-score site
 # margin, then anything else
 EVIDENCE_STRENGTH = {"verify_pair": 0, "solver_found": 0, "terrain_confirmed": 0,
+                     "photo_gps": 0.5,
                      "corridor_lead": 1, "verify_lead": 1, "photosphere_lead": 1,
                      "ris_match_lead": 2,
                      "named_place_ocr": 2.5, "named_place_vlm": 2.5, "site_margin": 3}
 EVIDENCE_OTHER = 4
+SOLVE_LEAD_STRENGTH = 0.7  # a solve whose rivals are open: a lead, below the photo's own GPS
+# with a first look (estimate.py): how near a likely place of it a site-level lead (strength
+# SITE_LEAD_STRENGTH or better) must lie to replace its answer
+ESTIMATE_LEAD_KM = 200.0
+ESTIMATE_LIKELY_P = 0.1
+SITE_LEAD_STRENGTH = 2
 # A LEAD whose claimed coordinates are a point a tool returned in this run (a geocode-name
 # hit, a country cell, an OSM feature): the brain copied a measurement, as rule 6
 # asks, so it ranks after the confirmations and the corridor/verify leads but before the
@@ -1302,9 +1342,10 @@ CLAIM_MATCH_KM = 0.5         # copied coordinates may be rounded
 CLAIM_SNAP_KM = 50.0
 CLAIMED_POINT_KM = 25.0      # its radius when the claim gives none
 # tools whose points are region hints (a country's city, a scanned tile's best
-# panorama, the rows of a solve that matched nothing), never a measured site: a claim
-# resting on them alone gets a contested reach
-REGION_POINT_TOOLS = ("country", "scan", "solve NONE")
+# panorama, the rows of a solve that matched nothing, a place of the first look), never a
+# measured site: a claim resting on them alone gets a contested reach, and never replaces the
+# first look
+REGION_POINT_TOOLS = ("country", "scan", "solve NONE", "first look")
 RADIUS_MAX_KM = 2000.0       # the widest LEAD radius a claim or a reach may give
 TOOL_POINTS_MAX = 20000
 # radius of a LEAD that rests on one site-level record: a verify pass sits at its
@@ -1312,7 +1353,8 @@ TOOL_POINTS_MAX = 20000
 # stop; a ris match lead is a geocoded street or address, and a street can run for
 # kilometres; a written place name is often a destination (OCR read it: 25 km; only the
 # brain's eyes did: 100 km)
-LEAD_RADIUS_KM = {"solver_found": 2.0, "verify_pair": 5.0, "terrain_confirmed": 5.0,
+LEAD_RADIUS_KM = {"photo_gps": 0.1,
+                  "solver_found": 2.0, "verify_pair": 5.0, "terrain_confirmed": 5.0,
                   "verify_lead": 2.0, "photosphere_lead": 2.0, "corridor_lead": 5.0,
                   "ris_match_lead": 5.0,
                   **seen.NAMED_PLACE_KM}
@@ -1371,8 +1413,8 @@ def _gap(record, rerun=False, failed=None):
     if kind == "verify_lead":
         return f"verify pass at {place}: one reference, rivals unscored"
     if kind == "solver_found" and record.get("rivals_unscored"):
-        return (f"solve LEAD at {place}: every check passed, but not every look-alike spot in "
-                "its tile was scored")
+        return (f"solve LEAD at {place}: the match is strong, but not every look-alike spot in "
+                "its tile is ruled out")
     if kind == "photosphere_lead":
         return (f"photosphere pass at {place}: one Google Maps user photo passed verify_pair "
                 "at the sphere's recorded position; no rival was scored")
@@ -1460,7 +1502,27 @@ def _lead_gaps(evidence, location=None):
     return gaps
 
 
-def _lead_location(location, hypotheses, evidence, region=None, prefer=None, claimed=None):
+def _may_replace(record, estimate, claimed, confirmed):
+    """True when ``record`` may replace the first look's answer (estimate.py).
+
+    A standing confirmation and the photo's own GPS position always do; the brain's claim only
+    inside the look's own radius and not on a region hint alone; a site-level lead only near a
+    place the look held likely. In 83 stored runs (2026-12-22) the tools' other answers were on
+    average no better than the look, near or far."""
+    if record.get("kind") == "photo_gps" or any(record is item for item in confirmed):
+        return True
+    point, radius = _coords(record), estimate["uncertainty_km"]
+    if record is claimed:
+        return not record["region_only"] and _km(point, _coords(estimate)) <= radius
+    likely = [estimate] + [place for place in estimate["places"]
+                           if place["p"] >= ESTIMATE_LIKELY_P]
+    return (EVIDENCE_STRENGTH.get(record.get("kind"), EVIDENCE_OTHER) <= SITE_LEAD_STRENGTH
+            and any(_km(point, _coords(place)) <= max(ESTIMATE_LEAD_KM, radius)
+                    for place in likely))
+
+
+def _lead_location(location, hypotheses, evidence, region=None, prefer=None, claimed=None,
+                   estimate=None):
     """Coordinates plus an uncertainty radius for a LEAD (never null if known).
 
     The strongest coordinate-bearing evidence record wins (EVIDENCE_STRENGTH:
@@ -1470,21 +1532,36 @@ def _lead_location(location, hypotheses, evidence, region=None, prefer=None, cla
     the region consensus cell is the fallback. The model's claimed location and
     hypotheses are text, not measurements: they only ever supply a name, except
     ``claimed``: claimed coordinates that match a tool point (_claimed_point), which
-    rank at CLAIMED_POINT_STRENGTH with their own radius.
+    rank at CLAIMED_POINT_STRENGTH with their own radius. With a first look (``estimate``)
+    its answer stands unless a record may replace it (:func:`_may_replace`).
     """
     active, retracted = _confirmations(evidence)
     weak = {id(record) for record, _why in retracted}
+    torn = _conflict(active)  # of two confirmations that conflict, none stands
 
     def strength(record):
         if record is prefer:
             return -1
+        if torn and record.get("kind") == "photo_gps":
+            return -0.5
         if record is claimed:
             return CLAIMED_POINT_STRENGTH
+        if record.get("kind") == "solver_found" and record.get("rivals_unscored"):
+            return SOLVE_LEAD_STRENGTH
         return 1 if id(record) in weak else EVIDENCE_STRENGTH.get(record.get("kind"),
                                                                   EVIDENCE_OTHER)
     pool = list(evidence or []) + ([claimed] if claimed else [])
     ranked = [record for record in sorted(pool, key=strength)
               if record.get("lat") is not None and record.get("lon") is not None]
+    if estimate:
+        standing = [] if torn else _sure(active)
+        ranked = [record for record in ranked
+                  if _may_replace(record, estimate, claimed, standing)]
+        if not ranked:
+            return ({key: estimate[key] for key in ("name", "lat", "lon", "uncertainty_km")},
+                    estimate["uncertainty_km"])
+        # what may not replace the look casts no doubt on what may
+        active = [record for record in active if any(record is item for item in ranked)]
     candidates = [(record["lat"], record["lon"], record.get("place")) for record in ranked]
     if (not candidates and region and region.get("cell")
             and region["cell"].get("lat") is not None):
@@ -1506,19 +1583,25 @@ def _lead_location(location, hypotheses, evidence, region=None, prefer=None, cla
         radius = claimed["radius_km"]  # reaching a contested runner-up for a region hint
         if claimed.get("region_only"):
             radius = _contested_reach(lat, lon, radius, region)
+        if estimate:  # nothing checked the claim: it is as sure as the look, no surer
+            radius = max(radius, estimate["uncertainty_km"])
         return {"name": (location or {}).get("name") or name, "lat": lat, "lon": lon,
                 "uncertainty_km": radius}, radius
-    others = [haversine_km(lat, lon, item[0], item[1])
-              for item in candidates[1:]]
+    point = _coords(location or {})
+    if point is None or _km(point, (lat, lon)) <= CLAIMED_POINT_KM:  # it names no other place
+        name = (location or {}).get("name") or name
+    others = [haversine_km(lat, lon, item[0], item[1]) for item in candidates[1:]]
+    if _has_gps(ranked[:1]):  # no weaker lead casts doubt on the camera's own position
+        others = []
     site = None if id(ranked[0]) in weak else LEAD_RADIUS_KM.get(ranked[0].get("kind"))
     against = [km for km in (_km((lat, lon), _coords(record)) for record in active)
                if km > CONFLICT_KM]  # confirmations elsewhere: the radius reaches the next
     if site is not None:  # a site-level record: its own radius, wider only if a rival is
-        uncertainty = round(max(site, min(others, default=0), min(against, default=0)), 1)
+        uncertainty = round(max(site, min(others, default=0), min(against, default=0),
+                                ranked[0].get("rival_km") or 0), 1)
     else:
         uncertainty = round(max(25.0, min(others)), 1) if others else 250.0
-    return {"name": (location or {}).get("name") or name,
-            "lat": lat, "lon": lon, "uncertainty_km": uncertainty}, uncertainty
+    return {"name": name, "lat": lat, "lon": lon, "uncertainty_km": uncertainty}, uncertainty
 
 
 COORDINATE_FLAGS = ("--lat", "--lon", "--ref-lat", "--ref-lon", "--at", "--bbox", "--cell",
@@ -1623,7 +1706,7 @@ def _claimed_location(value):
 
 
 def validate_final(claim, evidence, hypotheses, reverse_geocoder=None,
-                   region=None, points=None, point_tools=None):
+                   region=None, points=None, point_tools=None, estimate=None):
     """Enforce the verdict rules on the model's claimed final answer.
 
     CONFIRMED needs an active confirming evidence record (CONFIRMING_KINDS, not
@@ -1635,11 +1718,12 @@ def validate_final(claim, evidence, hypotheses, reverse_geocoder=None,
     with what each lead still lacks; a claim that misses an existing
     confirmation says what did not match and gets the record's coordinates. A
     reverse-geocode name conflict downgrades to LEAD. LEAD always carries
-    coordinates and an uncertainty radius when any candidate is known.
+    coordinates and an uncertainty radius when any candidate is known; with a first look
+    (``estimate``) there always is one, so NONE becomes its LEAD.
     """
     claim = dict(claim or {})
     verdict = str(claim.get("verdict") or "LEAD").upper()
-    if verdict not in ("CONFIRMED", "LEAD", "NONE"):
+    if verdict not in ("CONFIRMED", "LEAD", "NONE") or (verdict == "NONE" and estimate):
         verdict = "LEAD"
     location = _claimed_location(claim.get("location"))
     missing = claim.get("missing")
@@ -1680,11 +1764,14 @@ def validate_final(claim, evidence, hypotheses, reverse_geocoder=None,
                     verdict = "LEAD"
                     missing = "place/country conflict: " + conflict
     if verdict == "LEAD":
-        claimed = None if prefer is not None else _claimed_point(
-            location, points, claim.get("radius_km") if isinstance(claim, dict) else None,
-            point_tools)
+        radius = claim.get("radius_km")
+        if radius is None and estimate:  # the claim moves the point, the look's radius stays
+            radius = estimate["uncertainty_km"]
+        claimed = (None if prefer is not None
+                   else _claimed_point(location, points, radius, point_tools))
         location, _uncertainty = _lead_location(location, hypotheses, evidence,
-                                                region, prefer=prefer, claimed=claimed)
+                                                region, prefer=prefer, claimed=claimed,
+                                                estimate=estimate)
     return {"verdict": verdict, "location": location,
             "confidence": claim.get("confidence"),
             "missing": missing if verdict != "CONFIRMED" else None,
@@ -1693,7 +1780,7 @@ def validate_final(claim, evidence, hypotheses, reverse_geocoder=None,
             "hypotheses": hypotheses}
 
 
-def budget_final(evidence, hypotheses, region=None):
+def budget_final(evidence, hypotheses, region=None, estimate=None):
     """Final answer when the step budget runs out.
 
     Same enforcement as a normal final: CONFIRMED only from an active
@@ -1712,7 +1799,8 @@ def budget_final(evidence, hypotheses, region=None):
                 "confidence": None, "missing": None,
                 "thought": "budget exhausted; best independent check reported",
                 "hypotheses": hypotheses}
-    location, _uncertainty = _lead_location({}, hypotheses, evidence, region)
+    location, _uncertainty = _lead_location({}, hypotheses, evidence, region,
+                                            estimate=estimate)
     if location.get("lat") is not None or hypotheses:
         best = hypotheses[0] if hypotheses else {}
         reasons = (["budget exhausted", disagreement] if disagreement
@@ -1782,9 +1870,11 @@ def _prompt(state, registry, max_steps, views=None):
         for entry in state["prelude_skipped"]:
             lines.append(f"- {entry['tool']}: {entry['reason']}"
                          + (f"; {entry['hint']}" if entry.get("hint") else ""))
+    if not _has_gps(state["evidence"]):
+        lines += first.estimate_lines(state.get("estimate"), ESTIMATE_LEAD_KM)
     lines += seen.inventory_lines(state.get("inventory"))
     if state.get("derived"):
-        lines.append("RUN FROM YOUR INVENTORY (tool results, no step cost):")
+        lines.append("RUN FROM YOUR INVENTORY AND THE FIRST LOOK (tool results, no step cost):")
         for entry in state["derived"]:
             lines.append(f"$ {entry['command']}\n{entry['result']}")
     if state["hypotheses"]:
@@ -1825,18 +1915,24 @@ def _prompt(state, registry, max_steps, views=None):
             {"role": "user", "content": "\n".join(lines)}]
 
 
+def _tools_region(region_rows):
+    """The region consensus of the tools alone, without the first look's countries."""
+    return consensus([row for row in region_rows if row["source"] != "look"])
+
+
 def prelude_final(evidence, region_rows):
     """{verdict, location} the run would report from the tools alone, before the brain
-    and anything derived from its inventory (benchmarks compare the two)."""
+    and anything derived from its inventory, and without the first look (benchmarks compare
+    them)."""
     import copy
-    final = budget_final(evidence, [], consensus(region_rows))
+    final = budget_final(evidence, [], _tools_region(region_rows))
     return {"verdict": final["verdict"], "location": copy.deepcopy(final.get("location"))}
 
 
 def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
               execute=None, prelude=PRELUDE_TOOLS,
               max_seconds=None, tool_timeout=1200, reverse_geocoder=None,
-              log=None, vision=False, inventory=False):
+              log=None, vision=False, inventory=False, looker=None):
     """Run the tool-calling loop; returns the final answer dict.
 
     ``llm`` needs ``complete(messages, tools)``; ``execute`` is an optional
@@ -1848,6 +1944,10 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     inventory (inventory.py, OUT/inventory.json) before any tool runs; after the prelude
     its facts run as derived tool calls at no step cost. ``final.json`` records
     ``prelude_final``: the answer of the prelude alone, before anything derived.
+
+    ``looker`` (with ``vision``): the model of the first look (estimate.py, OUT/estimate.json),
+    asked before anything else. Its answer stands unless a record may replace it
+    (:func:`_may_replace`), so with ``max_steps`` 0 and no prelude it is the run's answer.
 
     ``prelude`` entries "tool:auto" run only when their gate says they can add something
     (sites_skip_reason).
@@ -1870,8 +1970,9 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     files = RunFiles(image, out)
     started = time.time()
     reserve = finish_reserve(max_seconds)
-    if hasattr(llm, "deadline"):  # a backend never waits past the budget (none: no limit)
-        llm.deadline = started + max_seconds if max_seconds else None
+    for model in (llm, looker):
+        if hasattr(model, "deadline"):  # a backend never waits past the budget (none: no limit)
+            model.deadline = started + max_seconds if max_seconds else None
     trace = open(trace_path, "w")
 
     def record(entry):
@@ -1880,6 +1981,17 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
 
     def time_left():
         return None if not max_seconds else max_seconds - (time.time() - started)
+
+    def best_record():
+        """The answer the run holds now, whatever the brain says."""
+        return budget_final(state["evidence"], state["hypotheses"],
+                            consensus(state["region_rows"]), state.get("estimate"))
+
+    def out_of_quota(exc, where):
+        record({"step": state["step"], "phase": "llm_error", "quota": True,
+                "error": f"{type(exc).__name__}: {exc}"[:600]})
+        return {**best_record(), "thought": f"brain out of quota at the {where}: {exc}"[:300],
+                "invalid": "quota", "retry_after_s": getattr(exc, "retry_after_s", None)}
 
     if views:
         record({"step": 0, **views.trace_entry()})
@@ -1969,7 +2081,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
             record({"step": step, "phase": "tool_output_error", "command": command,
                     "error": f"{type(exc).__name__}: {exc}"})
         if found:
-            found, rejected = plausible(found, consensus(state["region_rows"])["table"])
+            found, rejected = plausible(found, _tools_region(state["region_rows"])["table"])
             for rejection in rejected:
                 record({"step": step, "phase": "evidence_rejected", **rejection})
         for item in found:
@@ -2026,8 +2138,69 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
             log(f"[{step}] {command} -> {summarize(result, 200)}")
         return result
 
-    final = None
-    if views and inventory and max_steps > 0:  # t=0: the brain looks before any tool runs
+    def skip_prelude(step, tool_name, reason, hint=None):
+        record({"step": step, "phase": "prelude_skipped", "tool": tool_name,
+                "reason": reason, **({"hint": hint} if hint else {})})
+        state.setdefault("prelude_skipped", []).append(
+            {"tool": tool_name, "reason": reason, **({"hint": hint} if hint else {})})
+
+    items = [prelude_item(item) for item in prelude or ()]
+    prelude_results, step = {}, 0
+
+    def run_prelude(items):
+        nonlocal step
+        for tool_name, auto in items:
+            reason = _prelude_skip_reason(tool_name)
+            if reason:  # checked first: brain_registry drops a keyless lens
+                record({"step": step, "phase": "prelude_skipped", "tool": tool_name,
+                        "reason": reason})
+                continue  # costs no step
+            tool = by_name(tool_name, registry)
+            if tool is None:
+                continue  # not a registered tool: costs no step
+            if max_seconds and time_left() <= reserve:
+                skip_prelude(step, tool_name, "wall-clock budget exhausted")
+                break
+            if max_seconds and time_refusal(tool_name, time_left()):
+                # a slow prelude tool obeys the time gate too: it would eat the brain's time
+                skip_prelude(step, tool_name, f"too little time left for {tool_name} (~"
+                             f"{_cost_text(TOOL_COST_S[tool_name])}, "
+                             f"{max(time_left(), 0):.0f} s left)",
+                             SITES_HINT if tool_name == "sites" else None)
+                continue
+            gate = (sites_skip_reason(prelude_results, out=out)
+                    if auto and tool_name == "sites" else None)
+            if gate:  # it could add nothing: no step, and the brain is told why
+                skip_prelude(step, tool_name, gate, SITES_HINT)
+                continue
+            prelude_results[tool_name] = run_command(tool.render(image, out), step,
+                                                     phase="prelude")
+            step += 1
+
+    final = no_look = None
+    # `exif` is local and free: the photo's own position stands whatever becomes of the look
+    run_prelude([item for item in items if item[0] == "exif"])
+    if views and looker:  # t=0: where could this be?
+        try:
+            state["estimate"], no_look = first.take_estimate(looker, views, out, record)
+        except LLMQuotaError as exc:
+            no_look = f"out of quota at the first look: {exc}"
+            if max_steps <= 0:  # else the brain may be another model, with quota left
+                final = out_of_quota(exc, "first look")
+        except LLMError as exc:  # the tools may still find the place
+            no_look = f"LLM failed at the first look: {exc}"
+        if log and no_look:
+            log(f"[first look] {no_look}")
+        answer = state.get("estimate")
+        state["region_rows"].extend(first.region_rows(answer))
+        for place in answer["places"] if answer else []:
+            point = _coords(place)  # so a claim that copies a place of the look is known as such
+            state["points"].append(point)
+            state["point_tools"].setdefault(point, set()).add("first look")
+        if log and answer:
+            log(f"[first look] {answer['name']} {answer['lat']:g},{answer['lon']:g} "
+                f"+/- {answer['uncertainty_km']:g} km")
+    if views and inventory and max_steps > 0:  # the brain's own inventory
         try:
             state["inventory"] = seen.take_inventory(llm, views, out, record, 0)
         except Exception as exc:
@@ -2036,53 +2209,14 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
                         "error": f"{type(exc).__name__}: {exc}"[:600]})
                 state["inventory"] = None
             else:  # the brain is out of quota for hours: it cannot go on
-                record({"step": 0, "phase": "llm_error", "quota": True,
-                        "error": f"{type(exc).__name__}: {exc}"[:600]})
-                final = budget_final(state["evidence"], state["hypotheses"])
-                final.update(thought=f"brain out of quota at the visual inventory: {exc}"[:300],
-                             invalid="quota",
-                             retry_after_s=getattr(exc, "retry_after_s", None))
-    def skip_prelude(step, tool_name, reason, hint=None):
-        record({"step": step, "phase": "prelude_skipped", "tool": tool_name,
-                "reason": reason, **({"hint": hint} if hint else {})})
-        state.setdefault("prelude_skipped", []).append(
-            {"tool": tool_name, "reason": reason, **({"hint": hint} if hint else {})})
-
-    items = [prelude_item(item) for item in prelude or ()] if final is None else []
-    prelude_results = {}
-    step = 0
-    for tool_name, auto in items:
-        reason = _prelude_skip_reason(tool_name)
-        if reason:  # checked first: brain_registry drops a keyless lens
-            record({"step": step, "phase": "prelude_skipped", "tool": tool_name,
-                    "reason": reason})
-            continue  # costs no step
-        tool = by_name(tool_name, registry)
-        if tool is None:
-            continue  # not a registered tool: costs no step
-        if max_seconds and time_left() <= reserve:
-            skip_prelude(step, tool_name, "wall-clock budget exhausted")
-            break
-        if max_seconds and time_refusal(tool_name, time_left()):
-            # a slow prelude tool obeys the time gate too: it would eat the brain's time
-            skip_prelude(step, tool_name, f"too little time left for {tool_name} (~"
-                         f"{_cost_text(TOOL_COST_S[tool_name])}, "
-                         f"{max(time_left(), 0):.0f} s left)",
-                         SITES_HINT if tool_name == "sites" else None)
-            continue
-        gate = (sites_skip_reason(prelude_results, out=out)
-                if auto and tool_name == "sites" else None)
-        if gate:  # it could add nothing: no step, and the brain is told why
-            skip_prelude(step, tool_name, gate, SITES_HINT)
-            continue
-        prelude_results[tool_name] = run_command(tool.render(image, out), step,
-                                                 phase="prelude")
-        step += 1
+                final = out_of_quota(exc, "visual inventory")
+    if final is None:
+        run_prelude([item for item in items if item[0] != "exif"])
     state["step"] = step
     # the answer of the tools alone, before any brain decision (the benchmark's baseline)
     state["prelude_final"] = {**prelude_final(state["evidence"], state["region_rows"]),
                               "seconds": round(time.time() - started, 1)}
-    if items:
+    if items and final is None:
         record({"step": step, "phase": "prelude_final", **state["prelude_final"]})
 
     if state.get("inventory") and final is None:  # derived tool calls: no step cost
@@ -2094,6 +2228,18 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
         for command in seen.town_commands(state["inventory"], country,
                                           state.get("ocr_read") or ()):
             run_command(command, step, phase="derived")
+
+    # the Street View around a look that knows the area, unless the photo's place is known.
+    # Not without a GPU: a solve then takes hours
+    look = state.get("estimate")
+    if (look and look["uncertainty_km"] <= first.SEARCH_RADIUS_KM and max_steps > 0
+            and final is None and gpu.maybe_present() and not time_refusal("solve", time_left())
+            and not _has_gps(state["evidence"]) and best_record()["verdict"] != "CONFIRMED"):
+        run_command(f"solve IMAGE --near={look['lat']:.5f},{look['lon']:.5f} --out OUT/near",
+                    step, phase="derived")
+        if best_record()["verdict"] == "CONFIRMED":  # nothing is left to ask the brain
+            final = {**best_record(), "thought": "the Street View around the first look shows "
+                                                 "the photo's spot"}
 
     def brain_entry(reply, call_s):
         """What one brain call cost: its wall time, its quota waits and the model."""
@@ -2108,8 +2254,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
         state["step"] += 1
         left = time_left()
         if left is not None and (left <= 0 or (left <= reserve and left < BRAIN_MIN_S)):
-            final = budget_final(state["evidence"], state["hypotheses"],
-                                 consensus(state["region_rows"]))
+            final = best_record()
             final["thought"] = "wall-clock budget exhausted"
             break
         if left is not None and left <= reserve:  # one last call, to finish
@@ -2128,8 +2273,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
                     "retry_after_s": exc.retry_after_s, "wait_s": exc.wait_s,
                     "seconds": round(time.time() - called, 1),
                     "model": getattr(llm, "model", None)})
-            final = budget_final(state["evidence"], state["hypotheses"],
-                                 consensus(state["region_rows"]))
+            final = best_record()
             final.update(invalid="quota", retry_after_s=exc.retry_after_s,
                          thought=f"brain quota exhausted: {exc}"[:400])
             break
@@ -2140,8 +2284,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
                     "seconds": round(time.time() - called, 1),
                     "model": getattr(llm, "model", None)})
             if errors >= 2:
-                final = budget_final(state["evidence"], state["hypotheses"],
-                                 consensus(state["region_rows"]))
+                final = best_record()
                 final["thought"] = f"LLM failed twice: {exc}"
                 break
             continue
@@ -2153,8 +2296,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
             state["history"].append({"step": state["step"], "command": "(invalid reply)",
                                      "summary": "no JSON object with command/done"})
             if last_call:
-                final = budget_final(state["evidence"], state["hypotheses"],
-                                     consensus(state["region_rows"]))
+                final = best_record()
                 final["thought"] = "wall-clock budget exhausted; best record reported"
                 break
             continue
@@ -2170,11 +2312,12 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
                 final = validate_final(action, state["evidence"], state["hypotheses"],
                                        reverse_geocoder=reverse_geocoder, region=region,
                                        points=state["points"],
-                                       point_tools=state["point_tools"])
+                                       point_tools=state["point_tools"],
+                                       estimate=state.get("estimate"))
             except Exception as exc:  # a malformed final answer still ends in final.json
                 record({"step": state["step"], "phase": "final_error",
                         "error": f"{type(exc).__name__}: {exc}"})
-                final = budget_final(state["evidence"], state["hypotheses"], region)
+                final = best_record()
                 final["thought"] = (f"malformed final answer ({type(exc).__name__}); "
                                     "best tool record reported")
             record({"step": state["step"], "phase": "final",
@@ -2191,8 +2334,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
             record({"step": state["step"], "phase": "parse_error", **call,
                     "reply": summarize(reply.get("text"), 600)})
             if last_call:
-                final = budget_final(state["evidence"], state["hypotheses"],
-                                     consensus(state["region_rows"]))
+                final = best_record()
                 final["thought"] = "wall-clock budget exhausted; best record reported"
                 break
             continue
@@ -2213,8 +2355,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
         if last_call:  # inside the reserve a command never runs: the best record now
             record({"step": state["step"], "phase": "time_refused", "command": command,
                     "result": "not executed: the time budget is used"})
-            final = budget_final(state["evidence"], state["hypotheses"],
-                                 consensus(state["region_rows"]))
+            final = best_record()
             final["thought"] = ("wall-clock budget exhausted: the brain asked for another "
                                 "command; best record reported")
             break
@@ -2294,16 +2435,29 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
                 record({"step": state["step"], "phase": "crop_not_shown", "why": problem})
                 state["nudge"] = f"crop not attached: {problem}"
     if final is None:
-        final = budget_final(state["evidence"], state["hypotheses"],
-                                 consensus(state["region_rows"]))
+        final = best_record()
+        if no_look and max_steps <= 0:  # no brain step either: this is why there is no answer
+            final["thought"] = no_look
         record({"step": state["step"], "phase": "final", "verdict": final["verdict"],
                 "location": final.get("location"), "missing": final.get("missing"),
                 "thought": final.get("thought")})
+    place = final.get("location") or {}
+    if (max_steps > 0 and reverse_geocoder and not place.get("name")
+            and place.get("lat") is not None):  # a tool's record: no model named it
+        try:
+            with time_limit(NAME_LOOKUP_S):
+                place["name"] = reverse_geocoder(place["lat"], place["lon"])
+        except ToolTimeout:
+            pass  # it stays unnamed
     final["vision"] = bool(views)
     final["prelude_final"] = state["prelude_final"]
+    final["estimate"] = state.get("estimate")
+    if no_look:
+        final["no_look"] = no_look
     final["inventory"] = state.get("inventory")
-    cost = getattr(llm, "cost_usd", None)
-    if isinstance(cost, (int, float)) and cost:  # a metered brain (claude): the run's cost
+    costs = [getattr(model, "cost_usd", None) for model in (llm, looker)]
+    cost = sum(cost for cost in costs if isinstance(cost, (int, float)))
+    if cost:  # metered models (claude): the run's cost, first look included
         final["brain_cost_usd"] = round(cost, 4)
     if views:
         final["brain_view"] = os.path.basename(views.view["path"])
@@ -2322,6 +2476,10 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
         handle.write(f"- verdict: **{final['verdict']}**\n")
         handle.write(f"- location: {location.get('name')} "
                      f"{location.get('lat')},{location.get('lon')}\n")
+        if final["estimate"]:
+            look = final["estimate"]
+            handle.write(f"- first look: {look['name']} {look['lat']},{look['lon']} "
+                         f"+/- {look['uncertainty_km']} km\n")
         handle.write(f"- steps: {final['steps']}  wall time: {final['seconds']}s\n")
         if final.get("missing"):
             handle.write(f"- missing: {final['missing']}\n")

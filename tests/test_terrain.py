@@ -68,6 +68,32 @@ class TestSkyline(unittest.TestCase):
         for y in result["ys"]:
             self.assertAlmostEqual(y, 59, delta=3)
 
+    def test_many_overlays_read_the_photo_once_and_a_changed_photo_again(self):
+        """terrain-locate fits ~780 overlays; reading a 12 MP photo for each would take ~17 min."""
+        import tempfile
+        from PIL import Image
+        from geochallenge import render, terrain
+        flat = {"azimuths": np.arange(360.0), "elevations": np.full(360, 5.0),
+                "second": np.full(360, np.nan), "elevation_m": 100.0}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(render, "_horizon_cached", return_value=flat), \
+                mock.patch.object(terrain, "skyline_from_photo",
+                                  side_effect=terrain.skyline_from_photo) as read:
+            path = os.path.join(tmp, "scene.png")
+
+            def shoot(sky_rows, stamp):
+                image = Image.new("RGB", (200, 100), (40, 60, 30))
+                image.paste((200, 220, 245), (0, 0, 200, sky_rows))
+                image.save(path)
+                os.utime(path, (stamp, stamp))
+            shoot(60, 1000)
+            fits = [render.render_skyline(path, 46.0, 7.0 + k, 90, 60)["fit"] for k in range(3)]
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(fits, fits[:1] * 3)
+            shoot(30, 2000)  # a crop written over the last one
+            self.assertNotEqual(render.render_skyline(path, 46.0, 7.0, 90, 60)["fit"], fits[0])
+            self.assertEqual(read.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

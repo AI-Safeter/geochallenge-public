@@ -1,3 +1,4 @@
+import json
 import math
 import unittest
 
@@ -7,6 +8,7 @@ from unittest import mock
 from geochallenge import tilesolve
 from geochallenge.tilesolve import (adaptive_coarse, fine_pool, gated_rows, partial_error,
                                     verdict_reading)
+from geochallenge.util import haversine_km
 
 
 def _panos(step_m, count):
@@ -38,6 +40,62 @@ class TestAdaptiveCoarse(unittest.TestCase):
         self.assertEqual(len(coarse), len(panos))
 
 
+class TestNear(unittest.TestCase):
+    """`solve --near`: the tile around a point, sampled the denser the nearer to it."""
+    POINT = (10.0, 20.0)
+
+    def grid(self, step_m, side):
+        step = step_m / 111320.0
+        return [{"panoid": f"p{i}-{j}", "lat": 10.0 + i * step, "lon": 20.0 + j * step}
+                for i in range(-side, side + 1) for j in range(-side, side + 1)]
+
+    def rings(self, panos):
+        """The panoramas of each ring."""
+        km = [(haversine_km(*self.POINT, pano["lat"], pano["lon"]), pano) for pano in panos]
+        edges = (0.0, *tilesolve.NEAR_RINGS_KM)
+        return [[pano for far, pano in km if inner <= far < outer]
+                for inner, outer in zip(edges, edges[1:])]
+
+    def test_it_is_a_whole_tile_on_the_map(self):
+        half = tilesolve.NEAR_HALF_DEG
+        for point, box in ((self.POINT, (10 - half, 20 - half, 10 + half, 20 + half)),
+                           ((-90.0, 180.0), (-90, 180 - half, half - 90, 180))):
+            south, west, north, east = map(float, tilesolve.near_box(*point).split(","))
+            for value, wanted in zip((south, west, north, east), box):
+                self.assertAlmostEqual(value, wanted, places=4)
+
+    def test_every_ring_has_its_share_and_no_gap_wider_than_its_spacing(self):
+        panos = self.grid(100, 66)  # 17,689 of them, up to 9 km away
+        coarse, spacings = tilesolve.near_coarse(panos, self.POINT)
+        self.assertLessEqual(len(coarse), tilesolve.N_MAX_COARSE)
+        self.assertGreater(len(coarse), 0.7 * tilesolve.N_MAX_COARSE)
+        self.assertEqual(spacings, sorted(spacings))
+        share = tilesolve.N_MAX_COARSE / len(spacings)
+        for ring, some, spacing in zip(self.rings(panos), self.rings(coarse), spacings):
+            self.assertGreater(len(some), min(len(ring), share / 2) - 1)
+            for pano in ring[::7]:
+                self.assertLessEqual(min(haversine_km(pano["lat"], pano["lon"], one["lat"],
+                                                      one["lon"]) for one in some) * 1000,
+                                     spacing + 1)
+
+    def test_what_a_ring_leaves_over_goes_to_the_next(self):
+        panos = self.grid(700, 9)  # 361 of them, 3 within a kilometre of the point
+        self.assertEqual(len(tilesolve.near_coarse(panos, self.POINT)[0]), len(panos))
+        self.assertEqual(tilesolve.near_coarse([], self.POINT)[0], [])
+
+    def test_a_solve_samples_the_neighbourhood_first_and_then_finer(self):
+        asked = []
+        with mock.patch.object(tilesolve, "coverage_panos", return_value=self.grid(100, 66)), \
+                mock.patch.object(tilesolve, "fetch_headings",
+                                  lambda panos, cache: asked.append(panos) or []):
+            for near in (None, self.POINT):
+                result = tilesolve.run("q.png", tilesolve.near_box(*self.POINT), None,
+                                       cache=mock.Mock(downloads=0), near=near)
+                self.assertEqual(result["stages"]["fine_panos"], 0)  # a second round ran
+        inside = [len(self.rings(panos)[0]) for panos in (asked[0], asked[2])]
+        self.assertGreater(inside[1], 10 * inside[0])
+
+
 class TestPlaceVerdict(unittest.TestCase):
     def _row(self, lat, lon, panoid, masked, yaw=0.0):
         return {"lat": lat, "lon": lon, "panoid": panoid, "yaw": yaw,
@@ -51,6 +109,24 @@ class TestPlaceVerdict(unittest.TestCase):
         gate = place_verdict(rows)
         self.assertEqual(gate["verdict"], "FOUND")
         self.assertAlmostEqual(gate["margin"], 70.0)
+
+    def test_a_pair_of_faint_matches_is_not_a_find(self):
+        # a solve compares hundreds of views: over 160 tiles without the place the best wrong
+        # pair scored 0.0035 and 0.0034; of 25 whose best view was at the place, 23 scored
+        # 0.0193 or more (that one's second view 0.0094)
+        for top, second, outcome in ((0.0035, 0.0034, "LEAD"), (0.0193, 0.0094, "FOUND")):
+            gate = place_verdict([self._row(0, 0, "A", top), self._row(0.0005, 0, "B", second)])
+            self.assertEqual(gate["verdict"], outcome)
+            self.assertTrue(gate["checks"]["two_view"])
+        text = verdict_reading(place_verdict([self._row(0, 0, "A", 0.0035)]))
+        self.assertIn("0.0035 is under 0.01", text)
+        self.assertNotIn("may claim", text)
+        # only too faint: a point worth naming (0.0075, 94 m off; no wrong one in 160 tiles)
+        faint = [self._row(0, 0, "A", 0.0075), self._row(0.0005, 0, "B", 0.007)]
+        for more, offered in (([], True), ([self._row(0.01, 0, "C", 0.002)], False)):
+            gate = place_verdict(faint + more)
+            self.assertEqual((gate["verdict"], "may claim" in verdict_reading(gate)),
+                             ("LEAD", offered))
 
     def test_wrong_top_ratio_is_not_found(self):
         # wrong tops have top / max-beyond-300 m <= 1.25
@@ -217,6 +293,68 @@ class TestStageCCount(unittest.TestCase):
         self.assertEqual((log[0]["views"], log[0]["scored"]), (4, 2))
 
 
+class TestRefinement(unittest.TestCase):
+    """Stage C is the slowest part: 540 pairs, 10 minutes, for one spot with 54 captures."""
+
+    def refine(self, clusters, tile):
+        asked, self.older = [], []
+
+        def fetch(tasks, cache):
+            return [{"pano": pano, "yaw": yaw, "path": f"{pano['panoid']}_{yaw:g}"}
+                    for pano, yaw in tasks]
+
+        def roma(session, paths, **_kwargs):
+            asked.append(list(paths))
+            return {path: 0.001 for path in paths}
+        log = []
+        with mock.patch.object(tilesolve, "fetch_views", fetch), \
+                mock.patch.object(tilesolve, "older_near",
+                                  lambda cluster: self.older.append(cluster["lat"]) or []), \
+                mock.patch.object(tilesolve, "roma_frac50", roma):
+            rows = tilesolve.stage_c(clusters, tile, None, None, log=log, errors=[])
+        return rows, asked, log
+
+    def test_only_headings_near_the_seeds_are_scored(self):
+        # 40 stored refinements: every verdict stood without the views that look away from it
+        _rows, asked, _log = self.refine([{"lat": 0.0, "lon": 0.0, "yaw": 270.0, "frac50": 0.01}],
+                                         [{"panoid": "a", "lat": 0.0, "lon": 0.0}])
+        self.assertEqual(sorted(asked[0]), ["a_225", "a_255", "a_270", "a_285", "a_315"])
+
+    def test_a_seed_that_matched_nothing_is_refined_all_round(self):
+        # a development photo (2026-12-22): the seed looked north (0.0005), the photo west
+        # (0.0193 at the panorama beside it); with headings near the seed's own it was a NONE
+        _rows, asked, _log = self.refine([{"lat": 0.0, "lon": 0.0, "yaw": 90.0, "frac50": 0.0005}],
+                                         [{"panoid": "a", "lat": 0.0, "lon": 0.0}])
+        self.assertEqual({int(path[2:]) for path in asked[0]}, {*range(0, 360, 45), 75, 105})
+
+    def test_every_panorama_near_a_seed_that_matched_is_refined(self):
+        seed = {"lat": 0.0, "lon": 0.0, "yaw": 0.0}
+        for score, panos in ((0.002, 15), (0.0019, tilesolve.LOW_SEED_PANOS)):
+            log = self.refine([{**seed, "frac50": score}], _panos(4.0, 15))[2]
+            self.assertEqual(log[0]["panos"], panos, score)
+
+    def test_a_spot_seen_in_two_directions_counts_once(self):
+        # counted twice, it cost the third spot its older captures and the twelfth its turn
+        def seed(lat, yaw=0.0):
+            return {"panoid": f"{lat}", "lat": lat, "lon": 0.0, "yaw": yaw, "frac50": 0.01}
+        spots, other_way = [seed(round(0.01 * k, 2)) for k in range(13)], seed(0.0004, 180.0)
+        for place in (1, 5):  # its second direction is the next best seed, or a later one
+            seeds = [*spots[:place], other_way, *spots[place:]]
+            log = self.refine(seeds, seeds)[2]
+            self.assertEqual([entry["cluster"][0] for entry in log],
+                             [row["lat"] for row in seeds[:-1]])
+            self.assertEqual(self.older, [0.0, 0.01, 0.02])  # asked for once a spot
+
+    def test_a_view_two_spots_share_is_scored_once(self):
+        tile = _panos(35.0, 5)  # the spots are 70 m apart: p1 is within 60 m of both
+        seeds = [{**pano, "yaw": 90.0, "frac50": 0.01} for pano in (tile[0], tile[2])]
+        rows, asked, log = self.refine(seeds, tile[:3])
+        scored = [path for paths in asked for path in paths]
+        self.assertEqual(len(scored), len(set(scored)))
+        self.assertEqual(len(rows), 3 * 5)
+        self.assertEqual([(entry["wanted"], entry["scored"]) for entry in log], [(10, 10)] * 2)
+
+
 class TestUnscoredRivals(unittest.TestCase):
     """The far check passes on a rival it never saw. A benchmark tile's wrong pair (0.0035 and
     0.0034, 152 km off) was a LEAD only because a rival was scored before the time ran out."""
@@ -225,18 +363,32 @@ class TestUnscoredRivals(unittest.TestCase):
     SECOND = {name: (spot[0], 0.0021, 0.04) for name, spot in PLACE.items()}  # after a rival
 
     def solve(self, top=0.04, rivals=(0.02,), cut="", broken="", missing="", gap=(), dead="",
-              place=None):
+              place=None, first=100, rival=(0.0025, 0.0025), yaws={}, early=0, sharp=None):
         """run() on made-up panoramas, {name: (latitude, stage-B score, stage-C score)}: three
         at the place, one look-alike per latitude in ``rivals``. ``cut``: the time runs out in
         stage B, or before this panorama's views are scored; ``broken``: its views fail in the
-        matcher; ``missing``: they cannot be downloaded; ``gap``: one view of it cannot;
-        ``dead``: the matcher is lost when it comes to this panorama."""
+        matcher; ``missing``: they cannot be downloaded (one or more); ``gap``: one view cannot;
+        ``dead``: the matcher is lost when it comes to this panorama; ``first``: how many views
+        the first pass scores; ``rival``: the scores of a look-alike; ``yaws``: where a
+        panorama looks (0); ``early``: the matcher stops by itself after so many views;
+        ``sharp``: the strict score of every view, or of some, by panorama. ``self.passes``: the
+        views of every pass of stage B; ``self.deadlines``: the time limit of every call."""
         spots = {**(place or {name: (*spot, top) for name, spot in self.PLACE.items()}),
-                 **{f"r{k}": (lat, 0.0025, 0.0025) for k, lat in enumerate(rivals)}}
+                 **{f"r{k}": (lat, *rival) for k, lat in enumerate(rivals)}}
         panos = [{"panoid": name, "lat": spot[0], "lon": 0.0} for name, spot in spots.items()]
 
-        def roma(session, paths, positions=None, errors=None, **_kwargs):
-            if cut in (["stage B"] if positions else paths):
+        self.passes, self.deadlines = [], []
+
+        def roma(session, paths, positions=None, errors=None, early_exit=False, extra=None,
+                 deadline=None):
+            self.deadlines.append(deadline)
+            extra.update({path: {"frac90": sharp.get(path) if isinstance(sharp, dict) else sharp}
+                          for path in paths})
+            if early and early_exit:
+                paths = paths[:early]
+            if positions:
+                self.passes.append(list(paths))
+            if cut in (["stage B", f"pass {len(self.passes)}"] if positions else paths):
                 errors.append("out of time (104/230 views scored)")
             if dead in paths and not positions:
                 errors.append("roma: CUDA error: device lost (0/10 views scored)")
@@ -245,15 +397,18 @@ class TestUnscoredRivals(unittest.TestCase):
 
         def views(tasks, cache):
             return [{"pano": pano, "yaw": yaw, "path": pano["panoid"]} for pano, yaw in tasks
-                    if pano["panoid"] != missing and (pano["panoid"], yaw) != gap]
+                    if pano["panoid"] not in missing.split() and (pano["panoid"], yaw) != gap]
         with mock.patch.object(tilesolve, "coverage_panos", lambda box: panos), \
+                mock.patch.object(tilesolve, "STAGE_B_FIRST", first), \
                 mock.patch.object(tilesolve, "fetch_headings", lambda panos, cache: []), \
                 mock.patch.object(tilesolve, "rank_by_vpr", lambda groups, session, **kw: [
-                    {"pano": pano, "best": (0.5, 0.0, pano["panoid"])} for pano in panos]), \
+                    {"pano": pano, "best": (0.5, yaws.get(pano["panoid"], 0.0), pano["panoid"])}
+                    for pano in panos]), \
                 mock.patch.object(tilesolve, "older_near", lambda cluster: []), \
                 mock.patch.object(tilesolve, "fetch_views", views), \
                 mock.patch.object(tilesolve, "roma_frac50", roma):
-            return tilesolve.run("q.png", "0,0,1,1", None, cache=mock.Mock(downloads=0))
+            return tilesolve.run("q.png", "0,0,1,1", None, cache=mock.Mock(downloads=0),
+                                 deadline=9e9)
 
     def test_a_found_with_an_unscored_rival_is_a_lead(self):
         for case in (dict(cut="r0"), dict(cut="c"), dict(cut="stage B"),  # half-way, not begun
@@ -281,12 +436,142 @@ class TestUnscoredRivals(unittest.TestCase):
         for case in (dict(), dict(rivals=[0.02 * k for k in range(1, 12)]),
                      dict(gap=("a", 45.0)),  # a view of the place itself
                      dict(cut="c", rivals=[]),  # cut inside the tile's only spot
+                     # a view of the place's other direction, 85 m from the top
+                     dict(place={"b": (0.0, 0.021, 0.03), "a": (-0.00036, 0.02, 0.04),
+                                 "c": (0.00041, 0.0025, 0.001)}, yaws={"c": 180.0}, rivals=(),
+                          gap=("c", 225.0)),
                      dict(top=0.05)):  # so strong that the run stops by itself
             result = self.solve(**case)
             self.assertEqual(result["verdict"], "FOUND", case)
             self.assertNotIn("rivals_unscored", result)
             if "cut" in case:
                 self.assertIn("the FOUND stands", result["error"])
+
+    def weak(self, top):
+        """A place whose first views hardly match; refined, it scores ``top``."""
+        return {name: (spot[0], 0.0006, top) for name, spot in self.PLACE.items()}
+
+    def test_the_other_views_are_scored_only_as_rivals_of_a_find(self):
+        # 200 pairs, 4 minutes: in 27 stored solves on the right tile the place was among the
+        # first 45 views
+        for case, passes, spots, verdict in (
+                (dict(), 2, 2, "FOUND"),  # r0 is refined, and no rival
+                (dict(rival=(0.0025, 0.03)), 2, 2, "LEAD"),  # refined, it is one
+                (dict(rival=(0.0019, 0.03)), 2, 1, "FOUND"),  # it does not even match a little
+                (dict(rivals=[0.0004]), 2, 1, "FOUND"),  # 33 m from the seed: the same spot
+                (dict(rivals=[0.0004], yaws={"r0": 180.0}), 2, 2, "FOUND"),  # it looks away
+                (dict(place=self.weak(0.04)), 2, 2, "FOUND"),
+                # a find from a seed of 0.0006: what matched better than that seed is a rival
+                (dict(place=self.weak(0.04), rival=(0.0019, 0.03)), 2, 2, "LEAD"),
+                (dict(place=self.weak(0.04), rival=(0.0005, 0.03)), 2, 1, "FOUND"),
+                (dict(top=0.06), 1, 1, "FOUND"),  # so strong that the run stops by itself
+                (dict(place={"a": (-0.0004, 0.02, 0.06), "b": (0.0001, 0.021, 0.05),
+                             "c": (0.0005, 0.02, 0.03)}), 1, 1, "FOUND"),  # as strong as that
+                (dict(top=0.009), 1, 1, "LEAD"),  # no find to protect
+                (dict(place=self.weak(0.0028)), 1, 1, "NONE")):
+            result = self.solve(first=3, **case)
+            self.assertEqual((result["verdict"], len(self.passes),
+                              len(result["stages"]["stage_c_log"])), (verdict, passes, spots), case)
+            self.assertNotIn("rivals_unscored", result)
+            self.assertNotIn("error", result)
+            self.assertEqual(self.passes[0], ["a", "b", "c"])
+
+    def test_a_rival_refined_in_the_first_pass_is_not_refined_again(self):
+        result = self.solve(first=4, rivals=(0.02, 0.0203))  # the second view is 33 m further
+        self.assertEqual((result["verdict"], len(self.passes),
+                          len(result["stages"]["stage_c_log"])), ("FOUND", 2, 2))
+
+    def test_a_rival_of_a_weak_find_is_refined_as_well_as_it_matched(self):
+        # all round if it matched nothing; and of those only the best: each costs 100 pairs
+        rivals = (0.02, 0.05)
+        for score, spots in ((0.0025, [tilesolve.STAGE_C_TURNS] * 2),
+                             (0.0019, [tilesolve.LOW_SEED_TURNS])):
+            log = self.solve(place=self.weak(0.04), first=3, rivals=rivals,
+                             rival=(score, 0.001))["stages"]["stage_c_log"]
+            self.assertEqual([entry["wanted"] for entry in log],
+                             [3 * len(tilesolve.LOW_SEED_TURNS), *map(len, spots)], score)
+
+    def test_a_faint_top_is_told_as_it_is(self):
+        # a top of 0.003 to 0.01 that failed every check read "no view reached 0.003"
+        alone = {"a": (0.0, 0.02, 0.009)}
+        for case in (dict(place=alone), dict(place={"a": (0.0, 0.009, 0.12)}, missing="a",
+                                             rival=(0.001, 0.001))):  # never refined
+            result = self.solve(**case)
+            self.assertEqual((result["verdict"], result["top"]["panoid"]), ("LEAD", "a"))
+            self.assertIn("the top's 0.009 is under 0.01", result["reading"])
+            self.assertNotIn("may claim", result["reading"])
+            self.assertNotIn("were compared", result["reading"])
+        self.assertIn("1 of 2 ranked views were compared",
+                      self.solve(place=alone, first=1)["reading"])
+
+    def test_an_early_stop_leaves_no_rival_out(self):
+        # stage B stops by itself at a strong match; refined, that may be less strong, or none
+        held = self.solve(early=3, rival=(0.0025, 0.03))
+        self.assertEqual((held["verdict"], self.passes), ("LEAD", [["a", "b", "c"], ["r0"]]))
+        faded = self.solve(early=3, rivals=(0.02, 0.0201), rival=(0.02, 0.04), place={
+            name: (spot[0], 0.06, 0.0028) for name, spot in self.PLACE.items()})
+        self.assertEqual((faded["verdict"], faded["top"]["panoid"]), ("FOUND", "r0"))
+
+    def test_a_strong_match_with_a_look_alike_is_marked(self):
+        # three development photos: the exact spot scored 0.045-0.10, another on its road more
+        # than a tenth of that. The mark makes it a lead of the run, never a confirmation
+        for case, marked in ((dict(rival=(0.0025, 0.03)), True), (dict(), None),
+                             (dict(rival=(0.0025, 0.002), top=0.009), None),  # too faint
+                             (dict(rival=(0.0025, 0.03), place={"a": (0.0, 0.02, 0.04)}), None),
+                             (dict(rival=(0.0025, 0.03), sharp={"a": 0.0}), None),  # diffuse
+                             (dict(missing="a b c r0", rival=(0.02, 0.03)), None)):  # not refined
+            result = self.solve(**case)
+            self.assertEqual(result.get("look_alike"), marked, case)
+            self.assertEqual(result["verdict"], "LEAD" if case else "FOUND")
+
+    def test_only_a_sharp_match_at_full_size_is_a_find(self):
+        blurred = self.solve(sharp=0.0)  # a forest matches everywhere, never sharply
+        self.assertEqual((blurred["verdict"], blurred["gate_checks"]["sharp"]), ("LEAD", False))
+        self.assertEqual(self.solve(missing="a b c", rivals=())["verdict"], "LEAD")
+
+    def test_every_matcher_call_knows_the_time_limit(self):
+        self.solve(first=3)
+        self.assertEqual(self.deadlines, [9e9] * 4)  # two passes, each with a refinement
+
+    def test_the_rivals_are_judged_beside_the_find(self):
+        # a second strong match down the same road must not end the search for rivals: the
+        # harmless spot after it, never refined, made this find a lead
+        road = {**self.PLACE, "a": (0.0, 0.02, 0.045), "b": (0.0001, 0.021, 0.04),
+                "c": (0.0002, 0.02, 0.04), "d": (0.0015, 0.0025, 0.055),
+                "e": (0.00155, 0.0024, 0.055), "f": (0.02, 0.0023, 0.0005)}
+        result = self.solve(place=road, rivals=(), first=3)
+        self.assertEqual((result["verdict"], len(self.passes),
+                          len(result["stages"]["stage_c_log"])), ("FOUND", 2, 3))
+
+    def test_a_none_says_how_many_views_it_compared(self):
+        weak = self.weak(0.0028)
+        self.assertIn("3 of 4 ranked views", self.solve(place=weak, first=3)["reading"])
+        reading = self.solve(place=weak, rivals=())["reading"]
+        self.assertIn("NONE: no view reached a match score of 0.003. A NONE speaks", reading)
+
+    def test_the_point_of_the_top_is_told_before_the_long_lists(self):
+        # a brain reads the first 1200 characters of a command it did not run itself
+        for case in (dict(rival=(0.0025, 0.03)), dict(cut="stage B")):
+            result = self.solve(**case)
+            self.assertIn('"panoid": "a"', json.dumps(result)[:1200], case)
+            self.assertIn("may claim", json.dumps(result)[:1200], case)
+
+    def test_only_a_seed_that_matched_nothing_is_refined_all_round(self):
+        for place, turns in ((None, tilesolve.STAGE_C_TURNS),
+                             (self.weak(0.04), tilesolve.LOW_SEED_TURNS)):
+            log = self.solve(place=place, rivals=())["stages"]["stage_c_log"]
+            self.assertEqual([entry["wanted"] for entry in log], [3 * len(turns)])
+
+    def test_a_find_whose_rivals_ran_out_of_time_is_a_lead(self):
+        for case, passes in ((dict(cut="pass 2"), 2),
+                             (dict(cut="pass 2", place=self.weak(0.04)), 2),
+                             (dict(broken="r0"), 2), (dict(gap=("r0", 45.0)), 2),
+                             (dict(missing="r0"), 2),  # found, but never compared at full size
+                             (dict(cut="c"), 1)):  # in the place's own spot: r0 is never scored
+            result = self.solve(first=3, **case)
+            self.assertEqual((result["verdict"], result.get("rivals_unscored")), ("LEAD", True))
+            self.assertIn(result["top"]["panoid"], self.PLACE)
+            self.assertEqual(len(self.passes), passes, case)
 
     def test_a_dead_matcher_is_not_asked_for_the_next_spot(self):
         log = self.solve(dead="r0", place=self.SECOND)["stages"]["stage_c_log"]
@@ -313,9 +598,8 @@ class TestLowSeeds(unittest.TestCase):
         # on rows of 0.0005 and 0.0003; the hit above came from the best row alone
         rows = [self._row(0.0, 0.0006), self._row(0.0002, 0.0005), self._row(0.01, 0.0004),
                 self._row(0.02, 0.0)]
-        clusters, low = tilesolve.seed_clusters(rows)
-        self.assertTrue(low)
-        self.assertEqual([row["lat"] for row in clusters], [0.0])
+        self.assertEqual([row["lat"] for row in tilesolve.seed_clusters(rows)], [0.0])
+        self.assertEqual(tilesolve.seed_clusters(rows[3:]), [])
 
     def test_a_dense_spot_keeps_every_panorama_near_a_low_seed(self):
         # over 43 saved clusters the 10th-nearest panorama lay at a median 46 m, but at 22-29 m
@@ -333,8 +617,7 @@ class TestLowSeeds(unittest.TestCase):
                 mock.patch.object(sv, "find_official", lambda lat, lon, radius=50: {}), \
                 mock.patch.object(tilesolve, "roma_frac50",
                                   lambda session, paths, **kw: {path: 0.0 for path in paths}):
-            tilesolve.stage_c([cluster], tile, None, None, log=[], errors=[],
-                              max_panos=tilesolve.LOW_SEED_PANOS)
+            tilesolve.stage_c([cluster], tile, None, None, log=[], errors=[])
         panoids = {pano["panoid"] for pano, _yaw in asked}
         self.assertEqual(panoids, {f"p{i}" for i in range(14)})  # 13 x 2.2 m = 29 m
 
@@ -357,17 +640,22 @@ class TestLowSeeds(unittest.TestCase):
                                   lambda lat, lon, radius=50: {"older": older}), \
                 mock.patch.object(tilesolve, "roma_frac50",
                                   lambda session, paths, **kw: {path: 0.0 for path in paths}):
-            tilesolve.stage_c([cluster], tile, None, None, log=[], errors=[],
-                              max_panos=tilesolve.LOW_SEED_PANOS)
+            tilesolve.stage_c([cluster], tile, None, None, log=[], errors=[])
         panoids = {pano["panoid"] for pano, _yaw in asked}
         self.assertEqual(panoids, {f"p{i}" for i in range(tilesolve.LOW_SEED_PANOS)}
                          | {"old0", "old1", "old2"})  # old15 lies beyond the kept panoramas
 
+    def test_two_views_of_one_spot_that_look_apart_are_two_seeds(self):
+        # each is refined within 45 degrees of its own heading
+        rows = [self._row(0.0, 0.0035), {**self._row(0.0004, 0.003), "yaw": 180.0},
+                {**self._row(0.0002, 0.0025), "yaw": 315.0},
+                {**self._row(0.0003, 0.0022), "yaw": 90.0}, self._row(0.01, 0.002)]
+        self.assertEqual([row["lat"] for row in tilesolve.seed_clusters(rows)],
+                         [0.0, 0.0004, 0.0003, 0.01])
+
     def test_a_real_seed_is_refined_alone(self):
         rows = [self._row(0.0, 0.004), self._row(0.01, 0.0006)]
-        clusters, low = tilesolve.seed_clusters(rows)
-        self.assertFalse(low)
-        self.assertEqual([row["lat"] for row in clusters], [0.0])
+        self.assertEqual([row["lat"] for row in tilesolve.seed_clusters(rows)], [0.0])
 
     def test_a_low_seed_refinement_counts_only_if_it_clears_the_bar(self):
         stage_b = [self._row(0.0, 0.0006)]

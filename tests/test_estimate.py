@@ -1,0 +1,902 @@
+"""The first look (agent/estimate.py): the place a vision model names before any tool runs, and
+what may replace it. Offline: fake models and tools, made-up places."""
+import contextlib
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from PIL import Image
+from PIL.TiffImagePlugin import IFDRational
+
+from geochallenge import cli
+from geochallenge.agent import estimate as first, loop
+from geochallenge.agent.llm import LLMError, LLMQuotaError
+from geochallenge.agent.loop import (budget_final, evidence_from, run_agent, time_limit,
+                                     validate_final)
+from geochallenge.agent.region import canon_country, consensus
+from geochallenge.agent.registry import brain_registry
+from geochallenge.bench.run import is_quota, llm_failure
+from geochallenge.clues.exif import read as read_exif
+from geochallenge.bench.score import trace_stats
+from geochallenge.util import haversine_km
+
+FORTVILLE = (48.10, 11.60)   # made-up towns; 0.1 degrees of latitude are 11.1 km
+KELMORA = (52.50, 13.40)
+GLENMOOR = (47.30, 11.40)
+NONE = json.dumps({"thought": "t", "done": True, "verdict": "NONE"})
+
+
+def look(*places, radius=100, clues=("yellow road signs",)):
+    """A model's reply: places as (country, place, (lat, lon), p)."""
+    return json.dumps({"clues": list(clues), "radius_km": radius, "candidates": [
+        {"country": country, "place": place, "lat": point[0], "lon": point[1], "p": p}
+        for country, place, point, p in places]})
+
+
+FORTVILLE_LOOK = look(("Germany", "Fortville", FORTVILLE, 0.7),
+                      ("Austria", "Glenmoor", GLENMOOR, 0.2))
+
+
+def claim(point, verdict="LEAD", name="somewhere", **more):
+    return {"verdict": verdict, **more,
+            "location": {"name": name, "lat": point[0], "lon": point[1]}}
+
+
+def north(point, km):
+    return point[0] + km / 111.195, point[1]
+
+
+class Model:
+    """A fake vision model: scripted replies; an exception is raised."""
+
+    def __init__(self, *replies, model="eyes", cost=0.01, events=None, tools_used=()):
+        self.replies, self.model, self.cost_usd, self.cost = list(replies), model, 0.0, cost
+        self.calls, self.events, self.tools_used = [], events, list(tools_used)
+
+    def complete(self, messages, tools=None, attachments=None):
+        self.calls.append({"messages": messages, "attachments": list(attachments or [])})
+        if self.events is not None:
+            self.events.append(self.model)
+        reply = self.replies.pop(0) if self.replies else NONE
+        if isinstance(reply, BaseException):
+            raise reply
+        self.cost_usd += self.cost
+        return {"text": reply, "backend": "fake", "model": self.model, "cost_usd": self.cost,
+                "tools_used": self.tools_used}
+
+
+class TestPlaces(unittest.TestCase):
+    def test_a_reply_is_read_through_prose_and_unusable_places_are_dropped(self):
+        reply = "Here it is:\n" + json.dumps({"candidates": [
+            {"country": "Germany", "place": "Fortville", "lat": "48.1", "lon": 11.6, "p": "0.5"},
+            {"country": "Germany", "place": "no point", "p": 0.3},
+            {"country": "Germany", "place": "off the globe", "lat": 123, "lon": 11, "p": 0.1},
+            "Austria"]}) + "\nGood luck!"
+        found, problem = first.parse_look(reply)
+        self.assertIsNone(problem)
+        self.assertEqual(found["places"], [{"country": "Germany", "place": "Fortville",
+                                   "lat": 48.1, "lon": 11.6, "p": 0.5}])
+
+    def test_probabilities_never_add_up_to_more_than_one(self):
+        found, _ = first.parse_look(look(("Germany", "Fortville", FORTVILLE, 1.5),
+                                         ("Germany", "Kelmora", KELMORA, 0.5)))
+        self.assertEqual([place["p"] for place in found["places"]], [0.75, 0.25])
+
+    def test_probabilities_are_read_as_models_write_them(self):
+        for written, p in ((("85%", "10%", "5%"), (0.85, 0.1, 0.05)),
+                           ((85, 10, 5), (0.85, 0.1, 0.05)), ((1e308, 1e308, 0), (0.5, 0.5, 0))):
+            found, _ = first.parse_look(look(*(("Germany", str(value), FORTVILLE, value)
+                                               for value in written)))
+            self.assertEqual(tuple(round(place["p"], 3) for place in found["places"]), p)
+
+    def test_places_without_probabilities_count_the_same(self):
+        found, _ = first.parse_look(look(("Germany", "Fortville", FORTVILLE, None),
+                                         ("Germany", "Kelmora", KELMORA, -1)))
+        self.assertEqual([place["p"] for place in found["places"]], [0.5, 0.5])
+
+    def test_a_reply_without_a_place_says_why(self):
+        for reply in ("I cannot tell.", "", None, '{"candidates": []}', '{"candidates": [{}]}'):
+            found, problem = first.parse_look(reply)
+            self.assertIsNone(found)
+            self.assertTrue(problem)
+
+
+class TestAnswer(unittest.TestCase):
+    def test_the_first_named_place_is_the_answer(self):
+        # the model is asked for its best guess first, and its radius is about that one
+        for p in ((0.5, 0.3), (0.3, 0.5), (0.4, 0.4)):
+            answer, _ = first.parse_look(look(("Germany", "Fortville", FORTVILLE, p[0]),
+                                              ("Austria", "Glenmoor", GLENMOOR, p[1])))
+            self.assertEqual((answer["name"], answer["lat"], answer["lon"], answer["country"]),
+                             ("Fortville, Germany", *FORTVILLE, "Germany"))
+            self.assertEqual([place["p"] for place in answer["places"]], list(p))
+
+    def test_the_radius_is_the_models_own_made_a_little_wider(self):
+        for stated, radius in ((40, 50.0), ("0.2", 0.2), (0.01, 0.1), (1000, 1250.0),
+                               ("~40 km", 50.0),
+                               (None, first.RADIUS_UNSTATED_KM), (0, first.RADIUS_UNSTATED_KM),
+                               (-5, first.RADIUS_UNSTATED_KM), ("wide", first.RADIUS_UNSTATED_KM)):
+            answer, _ = first.parse_look(look(("Germany", "Fortville", FORTVILLE, 0.9),
+                                              radius=stated))
+            self.assertEqual(answer["uncertainty_km"], radius, stated)
+
+
+class RunCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.image = os.path.join(self.tmp, "q.jpg")
+        Image.new("RGB", (640, 480), (90, 120, 160)).save(self.image)
+        self.out = os.path.join(self.tmp, "agent")
+        gpu = mock.patch("geochallenge.gpu.maybe_present", return_value=False)
+        self.gpu = gpu.start()  # without one a run searches nothing by itself
+        self.addCleanup(gpu.stop)
+
+    def agent(self, looker, brain=(), canned=None, prelude=(), events=None, **kwargs):
+        def execute(tokens):
+            if events is not None:
+                events.append(tokens[0])
+            return (canned or {}).get(tokens[0], {"ok": True})
+        self.brain = Model(*brain, model="brain", events=events)
+        return run_agent(self.image, self.out, max_steps=kwargs.pop("max_steps", 4), llm=self.brain,
+                         registry=brain_registry(), prelude=prelude, execute=execute, vision=True,
+                         looker=looker, **kwargs)
+
+    def trace(self):
+        with open(os.path.join(self.out, "trace.jsonl")) as handle:
+            return [json.loads(line) for line in handle]
+
+
+class TestFirstLookRun(RunCase):
+    def test_the_model_looks_before_any_tool_and_its_answer_is_kept(self):
+        events = []
+        final = self.agent(Model(FORTVILLE_LOOK, events=events), prelude=("country", "exif"),
+                           events=events)
+        self.assertEqual(events, ["exif", "eyes", "country", "brain"])  # exif is local and free
+        self.assertEqual((final["verdict"], final["location"]["lat"], final["location"]["lon"]),
+                         ("LEAD", *FORTVILLE))
+        self.assertEqual(final["location"]["name"], "Fortville, Germany")
+        self.assertEqual(final["location"]["uncertainty_km"], 125.0)
+        self.assertEqual((final["estimate"]["model"], final["estimate"]["clues"]),
+                         ("eyes", ["yellow road signs"]))
+        self.assertAlmostEqual(final["brain_cost_usd"], 0.02)  # the look and the brain
+        with open(os.path.join(self.out, first.ESTIMATE_FILE)) as handle:
+            self.assertEqual(json.load(handle), final["estimate"])
+        self.assertIn("estimate", [entry.get("phase") for entry in self.trace()])
+        with open(os.path.join(self.out, "REPORT.md"), encoding="utf-8") as handle:
+            self.assertIn("- first look: Fortville, Germany 48.1,11.6 +/- 125", handle.read())
+
+    def test_it_sees_the_cleaned_photo_and_only_the_question(self):
+        exif = Image.Exif()
+        exif[0x010F] = "Fortville Cameras"
+        for size, shown in (((640, 480), (640, 480)), ((3200, 1600), (2576, 1288))):
+            Image.new("RGB", size, (90, 120, 160)).save(self.image, exif=exif)
+            model = Model(FORTVILLE_LOOK)
+            self.agent(model)
+            (call,) = model.calls
+            (photo,) = call["attachments"]
+            with Image.open(photo) as picture:  # every pixel the model reads, no metadata
+                self.assertEqual((picture.size, dict(picture.getexif())), (shown, {}))
+            self.assertEqual([message["content"] for message in call["messages"]],
+                             [first.ESTIMATE_SYSTEM, first.ESTIMATE_PROMPT])
+            self.assertEqual(self.brain.calls[0]["attachments"],
+                             [os.path.join(self.out, "brain_view.jpg")])
+
+    def test_the_brain_is_shown_the_places_and_the_next_tool(self):
+        for stated, tool in ((5, None), (40, "scan IMAGE --area "), (500, None)):
+            pair = look(("Germany", "Fortville", FORTVILLE, 0.5),
+                        ("Germany", "Oakford", north(FORTVILLE, 60), 0.4), radius=stated)
+            self.agent(Model(pair))
+            prompt = self.brain.calls[0]["messages"][-1]["content"]
+            shown = prompt[prompt.index("FIRST LOOK"):]
+            self.assertIn("Fortville, Germany 48.1,11.6 +/- ", shown)
+            self.assertIn("a site lead (corridor, verify, photospheres, ris match, solve) within "
+                          f"{max(200, 1.25 * stated):g} km of a likely place", shown)
+            self.assertEqual([name for name in ("solve", "scan") if f"`{name} IMAGE" in shown],
+                             [tool.split()[0]] if tool else [], stated)
+            if tool:  # the box is centred on the answer, and the solve gate lets it pass
+                command = shown[shown.index(tool):].split("`")[0]
+                south, west, north_edge, east = map(float, command.split()[3].split(","))
+                self.assertAlmostEqual((south + north_edge) / 2, FORTVILLE[0], delta=0.001)
+                self.assertAlmostEqual((west + east) / 2, FORTVILLE[1], delta=0.001)
+
+    def test_an_old_look_does_not_stay_in_a_reused_folder(self):
+        self.agent(Model(FORTVILLE_LOOK))
+        self.agent(Model("no idea"))
+        self.assertFalse(os.path.exists(os.path.join(self.out, first.ESTIMATE_FILE)))
+
+    def test_without_a_look_the_run_goes_on_with_the_tools(self):
+        for reply in (LLMError("down"), OSError("no such program"), "no idea"):
+            final = self.agent(Model(reply))
+            self.assertIsNone(final["estimate"])
+            self.assertEqual((final["verdict"], len(self.brain.calls)), ("NONE", 1))
+            self.assertTrue(final["no_look"])  # a person is told
+            self.assertIn("estimate_error", [entry.get("phase") for entry in self.trace()])
+            self.assertNotIn("FIRST LOOK", self.brain.calls[0]["messages"][-1]["content"])
+        self.assertNotIn("no_look", self.agent(Model(FORTVILLE_LOOK)))
+
+    def test_a_benchmark_asks_again_when_the_look_was_lost(self):
+        # the brain may be another model, with quota left: without its look it is another test
+        for reply, failed, quota in ((LLMQuotaError("weekly limit"), True, True),
+                                     (LLMError("down"), True, False), ("no idea", False, False)):
+            final = self.agent(Model(reply), brain=(NONE,))
+            self.assertEqual(final["verdict"], "NONE")
+            self.assertEqual((bool(llm_failure(final)), is_quota(llm_failure(final))),
+                             (failed, quota), reply)
+
+    def test_a_benchmark_sees_the_cost_and_the_tools_of_a_look(self):
+        # a model with tools of its own may have read the original file: the run is no test
+        self.agent(Model(FORTVILLE_LOOK, tools_used=["read"]), max_steps=0)
+        stats = trace_stats(self.trace())
+        self.assertEqual((stats["tools_used"], stats["trace_cost_usd"]), (["read"], 0.01))
+        self.assertEqual(stats["llm_errors"], 0)
+        for reply, cost in (("no idea", 0.02), (LLMError("down"), 0.01)):  # and the brain's call
+            self.agent(Model(reply))  # the tools alone answered: not the same run
+            stats = trace_stats(self.trace())
+            self.assertEqual((stats["llm_errors"], stats["trace_cost_usd"]), (1, cost))
+            self.assertEqual(stats["brain_calls"], 2 if reply == "no idea" else 1)  # it is down
+
+    def test_a_run_that_rests_on_the_look_says_why_it_failed(self):
+        down = self.agent(Model(LLMError("could not run it")), max_steps=0)
+        self.assertEqual(down["verdict"], "NONE")
+        self.assertIn("could not run it", down["thought"])
+        self.assertEqual(llm_failure(down), down["thought"])  # a benchmark asks again
+        mute = self.agent(Model("no idea"), max_steps=0)
+        self.assertIn("no JSON object", mute["thought"])
+        self.assertIsNone(llm_failure(mute))  # the model answered: that is a miss, not a failure
+        self.assertEqual(trace_stats(self.trace())["brain_calls"], 1)
+
+    def test_a_used_up_quota_leaves_the_photos_position_and_another_brain(self):
+        gps = {"exif": {"gps": {"lat": KELMORA[0], "lon": KELMORA[1]}}}
+        final = self.agent(Model(LLMQuotaError("limit", retry_after_s=3600)), max_steps=0,
+                           prelude=("exif",), canned=gps)
+        self.assertEqual((final["invalid"], final["retry_after_s"]), ("quota", 3600))
+        self.assertEqual(final["location"]["lat"], KELMORA[0])
+        # a weekly limit may hold for the look's model alone: the brain is asked
+        final = self.agent(Model(LLMQuotaError("limit")), prelude=("country",))
+        self.assertNotIn("invalid", final)
+        self.assertEqual(len(self.brain.calls), 1)
+
+    def test_no_brain_steps_still_give_the_answer(self):
+        final = self.agent(Model(FORTVILLE_LOOK), max_steps=0)
+        self.assertEqual((final["verdict"], final["location"]["lat"]), ("LEAD", FORTVILLE[0]))
+        self.assertEqual(self.brain.calls, [])
+
+    def test_repeating_a_place_of_the_look_moves_nothing(self):
+        second, suburb = north(FORTVILLE, 40), north(FORTVILLE, 8)
+        reply = look(("Germany", "Fortville", FORTVILLE, 0.35),
+                     ("Germany", "Kelmora", second, 0.33))
+        canned = {"geocode-name": {"hits": [{"name": "Fortville Nord", "lat": suburb[0],
+                                             "lon": suburb[1]}]}}
+        ask = json.dumps({"thought": "t", "command": 'geocode-name "Fortville Nord"'})
+        for point in (FORTVILLE, second):
+            done = json.dumps({"thought": "t", "done": True, **claim(point)})
+            final = self.agent(Model(reply), [ask, done], canned=canned)
+            self.assertEqual((final["location"]["lat"], final["location"]["lon"]), FORTVILLE)
+
+    def test_the_position_of_another_photo_is_not_this_photos(self):
+        gps = {"exif": {"gps": {"lat": KELMORA[0], "lon": KELMORA[1]}}}
+        ask = json.dumps({"thought": "t", "command": "exif OUT/reference.jpg"})
+        final = self.agent(Model(FORTVILLE_LOOK), [ask, NONE], canned=gps)
+        self.assertEqual(final["location"]["lat"], FORTVILLE[0])
+
+    def test_a_look_ends_with_the_runs_time(self):
+        model = Model(FORTVILLE_LOOK)
+        model.deadline = None
+        before = time.time()
+        self.agent(model, max_seconds=500)
+        self.assertAlmostEqual(model.deadline, before + 500, delta=5)
+
+    def test_a_place_without_a_probability_is_no_country(self):
+        reply = look(("Germany", "Fortville", FORTVILLE, 0.5), ("Austria", "Glenmoor", GLENMOOR, 0))
+        final = self.agent(Model(reply))
+        self.assertEqual([row["country"] for row in final["region"]["table"]], ["Germany"])
+
+    def test_the_tools_own_answer_does_not_rest_on_the_look(self):
+        margin = {"kind": "site_margin", "place": "x", "country": "Austria",
+                  "lat": GLENMOOR[0], "lon": GLENMOOR[1]}
+        cyprus = {"country": {"top": [{"country": "Cyprus", "prob": 0.5}]}}
+        with mock.patch("geochallenge.agent.loop.evidence_from",
+                        side_effect=lambda command, *_a, **_k:
+                        [dict(margin)] if command.startswith("sites") else []):
+            final = self.agent(Model(FORTVILLE_LOOK), canned=cyprus,
+                               prelude=("country", "sites"))
+        self.assertNotEqual((final["prelude_final"]["location"] or {}).get("lat"), GLENMOOR[0])
+
+    def test_the_countries_named_lead_the_region_table(self):
+        canned = {"country": {"top": {"q.jpg": [
+            {"country": "Cyprus", "prob": 0.9, "lat": 35.0, "lon": 33.0}]}}}
+        final = self.agent(Model(FORTVILLE_LOOK), canned=canned, prelude=("country",))
+        self.assertEqual(final["region"]["country"], "Germany")
+        self.assertEqual({entry["country"]: entry["sources"] for entry in final["region"]["table"]},
+                         {"Germany": ["look"], "Austria": ["look"], "Cyprus": ["country"]})
+        self.assertEqual(final["region"]["agreement"], "first look's top country")
+        # what the prelude's tools say alone stays what they say
+        self.assertEqual(final["prelude_final"]["location"]["lat"], 35.0)
+
+    def test_the_look_does_not_crowd_out_the_country_model(self):
+        named = [(country, "town", (10.0 + n, 10.0), 0.15) for n, country in enumerate(
+            ("Germany", "Austria", "France", "Croatia", "Italy", "Greece"))]
+        rows = first.region_rows(first.parse_look(look(*named))[0])
+        rows.append({"source": "country", "country": "Cyprus", "weight": 0.5, "prob": 0.5})
+        rows += [{"source": "sites", "country": country, "weight": 0.5, "site": "x"}
+                 for country in ("Cyprus", "Greece", "Iceland")]
+        region = consensus(rows)
+        self.assertEqual([item["country"] for item in region["rejected"]], ["Iceland"])
+
+    def test_country_names_match_with_and_without_accents(self):
+        for name, known in (("Aland Islands", "\u00c5land Islands"),
+                            ("Saint Barth\u00e9lemy", "Saint Barthelemy"),
+                            ("The Netherlands", "Netherlands"), ("The Gambia", "Gambia"),
+                            ("Bosnia & Herzegovina", "Bosnia and Herzegovina")):
+            self.assertEqual(canon_country(name), canon_country(known), name)
+            self.assertIsNotNone(canon_country(name))
+
+    def test_a_claim_that_copies_the_look_keeps_its_radius(self):
+        wide = look(("Germany", "Fortville", FORTVILLE, 0.5), radius=400)
+        geocoded = {"hits": [{"name": "Oakford", "lat": FORTVILLE[0] + 0.2, "lon": FORTVILLE[1]}]}
+        command = json.dumps({"thought": "t", "command": "geocode-name Oakford"})
+        for radius in ({}, {"radius_km": 5}):  # the tool's point 22 km off is not what it meant
+            done = json.dumps({"thought": "t", "done": True, **claim(FORTVILLE, **radius)})
+            final = self.agent(Model(wide), brain=(command, done),
+                               canned={"geocode-name": geocoded})
+            self.assertEqual(final["location"]["lat"], FORTVILLE[0])
+            self.assertEqual(final["location"]["uncertainty_km"],
+                             final["estimate"]["uncertainty_km"])
+            self.assertGreater(final["location"]["uncertainty_km"], 300)
+
+    def test_a_confirmed_place_beats_the_look_at_any_distance(self):
+        solve = {"verdict": "FOUND", "top": {"lat": KELMORA[0], "lon": KELMORA[1]}}
+        command = json.dumps({"thought": "t",
+                              "command": "solve IMAGE --bbox 52.45,13.35,52.55,13.45"})
+        done = json.dumps({"thought": "t", "done": True, **claim(KELMORA, "CONFIRMED")})
+        final = self.agent(Model(FORTVILLE_LOOK), brain=(command, done), canned={"solve": solve})
+        self.assertEqual((final["verdict"], final["location"]["lat"]), ("CONFIRMED", KELMORA[0]))
+
+
+class TestSearchAroundTheLook(RunCase):
+    """Sure of the area, the run itself matches the Street View around the look's answer."""
+    SURE = look(("Germany", "Fortville", FORTVILLE, 0.9), radius=20)
+    NOTHING = {"solve": {"verdict": "NONE", "top": None}}
+
+    def setUp(self):
+        super().setUp()
+        self.gpu.return_value = True
+
+    def solves(self):
+        return [entry for entry in self.trace()
+                if str(entry.get("command", "")).startswith("solve")]
+
+    def test_the_solve_runs_before_the_brain_and_costs_no_step(self):
+        events = []
+        own = json.dumps({"thought": "t", "command": "solve IMAGE --bbox 48.3,11.5,48.4,11.6"})
+        final = self.agent(Model(self.SURE), brain=(own,), canned=self.NOTHING,
+                           prelude=("country",), events=events)
+        self.assertEqual(events, ["country", "solve", "brain", "solve", "brain"])
+        automatic = self.solves()[0]
+        self.assertEqual(automatic["phase"], "derived")
+        self.assertIn("--near=48.10000,11.60000", automatic["command"])
+        prompt = self.brain.calls[0]["messages"][-1]["content"]  # the brain sees its result
+        self.assertIn("--near=48.10000,11.60000", prompt)
+        self.assertEqual((final["verdict"], final["steps"]), ("LEAD", 3))
+
+    def test_a_find_ends_the_run(self):
+        spot = north(FORTVILLE, 1)
+        found = {"solve": {"verdict": "FOUND", "top": {"lat": spot[0], "lon": spot[1]}}}
+        for address in ("Mill Lane, Fortville", None):  # no reply: the place stays unnamed
+            final = self.agent(Model(self.SURE), canned=found,
+                               reverse_geocoder=lambda lat, lon: address)
+            self.assertEqual((final["verdict"], final["location"]["lat"]), ("CONFIRMED", spot[0]))
+            self.assertEqual(final["location"]["name"], address)
+            self.assertEqual((len(self.solves()), self.brain.calls), (1, []))
+            # a benchmark drops a run in which no model was asked
+            self.assertEqual(trace_stats(self.trace())["brain_calls"], 1)
+
+    def test_a_lead_does_not_end_it(self):
+        spot = north(FORTVILLE, 1)
+        top = {"lat": spot[0], "lon": spot[1]}
+        half = {"solve": {"verdict": "LEAD", "rivals_unscored": True, "top": top}}
+        final = self.agent(Model(self.SURE), canned=half)
+        self.assertEqual((final["verdict"], final["location"]["lat"]), ("LEAD", spot[0]))
+        self.assertEqual(len(self.brain.calls), 1)
+
+    def test_it_is_left_out_where_it_cannot_help(self):
+        unsure = look(("Germany", "Fortville", FORTVILLE, 0.9), radius=60)
+        gps = {"exif": {"gps": {"lat": KELMORA[0], "lon": KELMORA[1]}}}
+        for why, reply, more in (
+                ("the look is unsure", unsure, {}),
+                ("quick", self.SURE, {"max_steps": 0}),
+                ("the photo says where", self.SURE, {"prelude": ("exif",), "canned": gps}),
+                ("too little time", self.SURE, {"max_seconds": 500})):
+            self.agent(Model(reply), **more)
+            self.assertEqual(self.solves(), [], why)
+        self.agent(Model(self.SURE), brain=(LLMQuotaError("weekly limit"),), inventory=True)
+        self.assertEqual(self.solves(), [], "the run ended at the inventory")
+        self.gpu.return_value = False  # hours on a processor
+        self.agent(Model(self.SURE))
+        self.assertEqual(self.solves(), [])
+
+    def test_a_solve_stops_before_the_runs_clock_does(self):
+        # cut by the alarm it would return nothing: a place already on top would be lost
+        seen = {}
+
+        def tile_solve(image, bbox, session, cache=None, deadline=None, near=None):
+            seen.update(bbox=bbox, near=near, seconds=deadline - time.time())
+            return {"verdict": "NONE"}
+        with mock.patch("geochallenge.tilesolve.run", tile_solve), \
+                mock.patch("geochallenge.clues.deepmatch.MatchSession"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            command = ["solve", self.image, "--near=48.1,11.6", "--out", self.out]
+            for limit, expected in ((None, cli.SOLVE_BUDGET_S), (5000, cli.SOLVE_BUDGET_S),
+                                    (400, 400 - cli.REPORT_S)):
+                with time_limit(limit):
+                    self.assertEqual(cli.main(command), 0)
+                self.assertAlmostEqual(seen["seconds"], expected, delta=5)
+        self.assertEqual((seen["bbox"], seen["near"]),
+                         ("48.04010,11.54010,48.15990,11.65990", (48.1, 11.6)))
+
+    def test_a_box_is_searched_as_it_was_given(self):
+        with mock.patch("geochallenge.tilesolve.run", return_value={"verdict": "NONE"}) as run, \
+                mock.patch("geochallenge.clues.deepmatch.MatchSession"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["solve", self.image, "--bbox=48.04,11.54,48.16,11.66",
+                                       "--out", self.out]), 0)
+        self.assertEqual((run.call_args.args[1], run.call_args.kwargs["near"]),
+                         ("48.04,11.54,48.16,11.66", None))
+
+    def test_the_skyline_searches_need_a_box(self):
+        for option in (["--crest"], ["--landmark", "48.1,11.6"]):
+            args = cli.build_parser().parse_args(
+                ["solve", self.image, "--near=48.1,11.6", *option, "--out", self.out])
+            self.assertIn("--bbox", args.func(args)[0]["error"], option)
+        nowhere = cli.build_parser().parse_args(["solve", self.image, "--out", self.out])
+        self.assertIn("needs --bbox or --near", nowhere.func(nowhere)[0]["error"])
+
+    def test_a_point_that_is_no_place_is_refused(self):
+        # --near=95,10 asked for a tile beyond the pole until the time ran out, and
+        # --near=12.5,200 came back as a NONE like any searched tile
+        with mock.patch("geochallenge.tilesolve.run", side_effect=AssertionError("searched")):
+            for point in ("12.5", "1,2,3", "12.5,abc", "95,10", "12.5,200", "nan,10"):
+                args = cli.build_parser().parse_args(
+                    ["solve", self.image, f"--near={point}", "--out", self.out])
+                self.assertIn(f"--near {point!r} is not", args.func(args)[0]["error"])
+
+
+class TestWhatReplacesTheLook(unittest.TestCase):
+    def setUp(self):
+        self.estimate = {**first.parse_look(FORTVILLE_LOOK)[0], "uncertainty_km": 60.0}
+
+    def final(self, claimed, evidence=(), points=(), tools=None):
+        return validate_final(claimed, list(evidence), [], region=consensus([]),
+                              points=list(points), point_tools=tools or {},
+                              estimate=self.estimate)
+
+    def answer(self, final):
+        self.assertEqual(final["verdict"], "LEAD")
+        return final["location"]["lat"], final["location"]["lon"]
+
+    def test_the_look_is_never_a_confirmation(self):
+        final = self.final(claim(FORTVILLE, "CONFIRMED"), points=[FORTVILLE])
+        self.assertEqual(self.answer(final), FORTVILLE)
+        self.assertIn("without a machine-checkable check", final["missing"])
+
+    def test_none_becomes_the_look(self):
+        self.assertEqual(self.answer(self.final({"verdict": "NONE"})), FORTVILLE)
+
+    def test_a_site_lead_replaces_it_only_where_the_look_allows(self):
+        for kind in ("verify_lead", "corridor_lead", "photosphere_lead", "ris_match_lead"):
+            for km, wins in ((150, True), (250, False)):
+                point = north(FORTVILLE, km)
+                record = {"kind": kind, "place": "x", "lat": point[0], "lon": point[1]}
+                for final in (self.final({"verdict": "LEAD"}, [record]),
+                              budget_final([record], [], consensus([]), self.estimate)):
+                    self.assertEqual(self.answer(final), point if wins else FORTVILLE, (kind, km))
+
+    def test_a_site_lead_beside_another_likely_place_counts(self):
+        point = north(GLENMOOR, -190)  # 283 km from the answer, 190 km from the second place
+        record = {"kind": "verify_lead", "place": "x", "lat": point[0], "lon": point[1]}
+        self.assertEqual(self.answer(self.final({"verdict": "LEAD"}, [record])), point)
+        self.estimate["places"] = [dict(place, p=0.05) if place["place"] == "Glenmoor" else place
+                                   for place in self.estimate["places"]]
+        self.assertEqual(self.answer(self.final({"verdict": "LEAD"}, [record])), FORTVILLE)
+
+    def test_a_site_lead_at_the_answer_counts_when_no_place_was_likely(self):
+        point = north(FORTVILLE, 2)
+        record = {"kind": "corridor_lead", "place": "x", "lat": point[0], "lon": point[1]}
+        self.estimate["places"] = [dict(place, p=0.09) for place in self.estimate["places"]]
+        self.assertEqual(self.answer(self.final({"verdict": "LEAD"}, [record])), point)
+
+    def test_a_wide_look_lets_a_lead_in_as_far_as_it_is_wide(self):
+        self.estimate["uncertainty_km"] = 300.0
+        for km, wins in ((290, True), (310, False)):
+            point = north(FORTVILLE, km)
+            record = {"kind": "verify_lead", "place": "x", "lat": point[0], "lon": point[1]}
+            self.assertEqual(self.answer(self.final({"verdict": "LEAD"}, [record])),
+                             point if wins else FORTVILLE, km)
+
+    def test_two_confirmations_that_conflict_are_leads(self):
+        near, far = north(FORTVILLE, 3), north(FORTVILLE, 4000)
+        for order in ((near, far), (far, near)):
+            records = [{"kind": "solver_found", "place": None, "lat": lat, "lon": lon}
+                       for lat, lon in order]
+            for claimed in ({"verdict": "LEAD"}, claim(far, "CONFIRMED"), claim(far)):
+                final = self.final(claimed, records)
+                self.assertEqual(self.answer(final), near, (order, claimed))
+                self.assertLess(final["location"]["uncertainty_km"], 100)
+            self.assertEqual(self.answer(budget_final(records, [], consensus([]),
+                                                      self.estimate)), near)
+
+    def test_a_solve_the_look_refuses_does_not_widen_the_answer(self):
+        near, far = north(FORTVILLE, 5), north(FORTVILLE, 4000)
+        final = self.final({"verdict": "LEAD"}, [
+            {"kind": "photosphere_lead", "place": "x", "lat": near[0], "lon": near[1]},
+            {"kind": "solver_found", "place": None, "lat": far[0], "lon": far[1],
+             "rivals_unscored": True}])
+        self.assertEqual(self.answer(final), near)
+        self.assertLess(final["location"]["uncertainty_km"], 100)
+
+    def test_weak_leads_never_replace_it(self):
+        point = north(FORTVILLE, 20)
+        for kind in ("site_margin", "named_place_ocr", "named_place_vlm", "corridor_ambiguous"):
+            record = {"kind": kind, "place": "x", "lat": point[0], "lon": point[1]}
+            final = self.final({"verdict": "LEAD"}, [record])
+            self.assertEqual(self.answer(final), FORTVILLE, kind)
+
+    def test_a_claim_refines_it_inside_its_radius_only(self):
+        for km, wins in ((50, True), (70, False)):
+            point = north(FORTVILLE, km)
+            final = self.final(claim(point), points=[point], tools={point: {"geocode-name"}})
+            self.assertEqual(self.answer(final), point if wins else FORTVILLE, km)
+
+    def test_a_claim_moves_the_point_but_not_the_certainty(self):
+        point = north(FORTVILLE, 20)
+        for look, radius, stated in ((60.0, None, 60.0), (60.0, 5, 60.0), (60.0, 300, 300.0),
+                                     (21.0, None, 21.0)):
+            self.estimate["uncertainty_km"] = look
+            final = self.final(claim(point, radius_km=radius), points=[point],
+                               tools={point: {"geocode-name"}})
+            self.assertEqual(self.answer(final), point)
+            self.assertEqual(final["location"]["uncertainty_km"], stated, (look, radius))
+
+    def test_a_region_hint_does_not_refine_it(self):
+        point = north(FORTVILLE, 20)
+        for tools in ({"country", "scan"}, {"first look"}):
+            final = self.final(claim(point), points=[point], tools={point: tools})
+            self.assertEqual(self.answer(final), FORTVILLE)
+
+    def test_a_confirmed_record_the_brain_calls_a_lead_still_wins(self):
+        record = {"kind": "solver_found", "place": None, "lat": KELMORA[0], "lon": KELMORA[1]}
+        self.assertEqual(self.answer(self.final({"verdict": "LEAD"}, [record])), KELMORA)
+
+    def test_an_unconfirmed_solve_is_a_lead_like_the_others(self):
+        record = {"kind": "solver_found", "place": None, "lat": KELMORA[0], "lon": KELMORA[1],
+                  "rivals_unscored": True}
+        self.assertEqual(self.answer(self.final({"verdict": "LEAD"}, [record])), FORTVILLE)
+
+
+class TestTheAnswersName(unittest.TestCase):
+    def test_a_claim_names_only_the_place_it_lies_at(self):
+        verified = {"kind": "verify_lead", "place": "Kelmora", "lat": KELMORA[0],
+                    "lon": KELMORA[1]}
+        for point, name in ((FORTVILLE, "Kelmora"), (north(KELMORA, 2), "Oakford"),
+                            (None, "Oakford")):
+            claimed = claim(point or KELMORA, name="Oakford")
+            if not point:  # a name alone
+                claimed["location"] = {"name": "Oakford"}
+            location = validate_final(claimed, [verified], [])["location"]
+            self.assertEqual((location["name"], location["lat"]), (name, KELMORA[0]))
+
+
+class TestPhotoGps(RunCase):
+    GPS = {"gps": {"lat": KELMORA[0], "lon": KELMORA[1]}}
+
+    def test_the_photos_own_position_is_the_answer_and_a_lead(self):
+        ask = mock.Mock(return_value="Mill Lane, Kelmora")
+        for steps, name in ((0, None), (4, "Mill Lane, Kelmora")):  # --quick searches nothing
+            final = self.agent(Model(FORTVILLE_LOOK), canned={"exif": self.GPS},
+                               prelude=("exif",), max_steps=steps, reverse_geocoder=ask)
+            self.assertEqual((final["verdict"], final["location"]["lat"]), ("LEAD", KELMORA[0]))
+            self.assertLess(final["location"]["uncertainty_km"], 1)
+            self.assertEqual(final["location"]["name"], name)
+        self.assertEqual(ask.call_count, 1)
+        final = self.agent(Model(FORTVILLE_LOOK), reverse_geocoder=ask)  # it has a name
+        self.assertEqual((final["location"]["name"], ask.call_count), ("Fortville, Germany", 1))
+
+    def test_a_name_that_does_not_come_holds_nothing_up(self):
+        began = time.time()
+        with mock.patch.object(loop, "NAME_LOOKUP_S", 0.2):
+            final = self.agent(Model(FORTVILLE_LOOK), canned={"exif": self.GPS},
+                               prelude=("exif",), reverse_geocoder=lambda lat, lon: time.sleep(9))
+        self.assertEqual((final["location"]["lat"], final["location"]["name"]), (KELMORA[0], None))
+        self.assertLess(time.time() - began, 5)
+
+    def test_it_is_found_whatever_the_photo_is_called(self):
+        folder = os.path.join(self.tmp, "Jane's photos")
+        os.mkdir(folder)
+        self.image = shutil.copy(self.image, os.path.join(folder, 'IMG "1".jpg'))
+        asked = []
+
+        def execute(tokens):
+            asked.append(tokens)
+            return self.GPS
+        final = run_agent(self.image, self.out, max_steps=0, llm=Model(),
+                          registry=brain_registry(), prelude=("exif",), execute=execute,
+                          vision=True, looker=Model(FORTVILLE_LOOK))
+        self.assertEqual(asked, [["exif", self.image]])
+        self.assertEqual(final["location"]["lat"], KELMORA[0])
+
+    def test_a_claim_elsewhere_neither_names_nor_widens_it(self):
+        records = evidence_from("exif q.jpg", self.GPS)
+        for claimed, name in ((FORTVILLE, None), (KELMORA, "Kelmora station")):
+            final = validate_final(claim(claimed, name="Kelmora station"), records, [],
+                                   points=[claimed], point_tools={claimed: {"geocode-name"}})
+            self.assertEqual((final["location"]["lat"], final["location"]["name"],
+                              final["location"]["uncertainty_km"]), (KELMORA[0], name, 0.1))
+
+    def test_the_brain_is_not_sent_to_the_looks_place(self):
+        self.agent(Model(FORTVILLE_LOOK), canned={"exif": self.GPS}, prelude=("exif",))
+        prompt = self.brain.calls[0]["messages"][-1]["content"]
+        self.assertIn("[photo_gps]", prompt)
+        self.assertNotIn("FIRST LOOK", prompt)
+
+    def test_a_position_that_cannot_be_read_is_none(self):
+        path = os.path.join(self.tmp, "gps.jpg")
+        for refs, point in ((("S", "E"), {"lat": -33.85, "lon": 151.2}), ((None, None), {}),
+                            (("S\0", "e"), {"lat": -33.85, "lon": 151.2})):
+            tags = Image.Exif()
+            tags.get_ifd(0x8825).update({key: value for key, value in (
+                (1, refs[0]), (2, (33.0, 51.0, 0.0)), (3, refs[1]), (4, (151.0, 12.0, 0.0)))
+                if value})
+            Image.new("RGB", (8, 8)).save(path, exif=tags)
+            gps = read_exif(path).get("gps") or {}
+            self.assertEqual({key: gps[key] for key in ("lat", "lon") if key in gps}, point, refs)
+
+    def test_what_a_phone_writes_beside_the_position(self):
+        path, tags = os.path.join(self.tmp, "gps.jpg"), Image.Exif()
+        tags.get_ifd(0x8825).update({1: "N", 2: (52.0, 30.0, 0.0), 3: "E", 4: (13.0, 24.0, 0.0),
+                                     6: 35.5, 7: (14.0, 5.0, 9.0), 16: "M", 17: 123.4,
+                                     29: "2026:08:02"})
+        Image.new("RGB", (8, 8)).save(path, exif=tags)
+        gps = read_exif(path)["gps"]
+        self.assertEqual((gps["altitude_m"], gps["img_direction"], gps["img_direction_ref"],
+                          gps["gps_datetime"]), (35.5, 123.4, "M", "2026-08-02 14:05 UTC"))
+
+    def test_a_tag_that_cannot_be_read_does_not_lose_the_position(self):
+        path = os.path.join(self.tmp, "gps.jpg")
+        nothing = IFDRational(0, 0)
+        for photo, place in (({0xA405: 0}, {}),  # 0 mm: not known
+                             ({0x920A: 0.0, 0xA20E: 3000.0, 0xA210: 2}, {}),
+                             ({}, {7: (nothing,) * 3}), ({}, {6: nothing, 17: nothing})):
+            tags = Image.Exif()
+            tags.get_ifd(0x8769).update(photo)
+            tags.get_ifd(0x8825).update({1: "N", 2: (52.0, 30.0, 0.0), 3: "E",
+                                         4: (13.0, 24.0, 0.0), **place})
+            Image.new("RGB", (8, 8)).save(path, exif=tags)
+            found = read_exif(path)
+            self.assertEqual((found["gps"]["lat"], found["gps"]["lon"]), KELMORA)
+            self.assertNotIn("NaN", json.dumps(found))
+
+    def test_an_empty_or_zero_position_is_none(self):
+        for gps in ({}, {"lat": 48.0}, {"lat": 0.0, "lon": 0.0}, None, {"lat": 95.0, "lon": 11.0},
+                    {"lat": 48.0, "lon": 190.0}):
+            self.assertEqual(evidence_from("exif q.jpg", {"gps": gps}), [])
+
+    def test_a_confirmed_place_beats_it(self):
+        records = evidence_from("exif q.jpg", self.GPS)
+        solve = {"kind": "solver_found", "place": None, "lat": 48.0, "lon": 11.0}
+        self.assertEqual(budget_final([*records, solve], [])["location"]["lat"], 48.0)
+        final = validate_final(claim(KELMORA), [*records, solve], [], points=[KELMORA],
+                               point_tools={KELMORA: {"exif"}})  # whatever the brain says
+        self.assertEqual(final["location"]["lat"], 48.0)
+        lead = {**solve, "rivals_unscored": True}  # not so a solve that is only a lead
+        self.assertEqual(budget_final([*records, lead], [])["location"]["lat"], KELMORA[0])
+        look_ = {**first.parse_look(FORTVILLE_LOOK)[0], "uncertainty_km": 60.0}
+        rival = {"kind": "verify_pair", "place": "Glenmoor", "lat": GLENMOOR[0], "lon": GLENMOOR[1]}
+        for pair in ([solve, rival], [rival, solve]):  # of two that conflict none stands
+            for estimate in (None, look_):
+                final = budget_final([*records, *pair], [], estimate=estimate)
+                self.assertEqual((final["verdict"], final["location"]["lat"]),
+                                 ("LEAD", KELMORA[0]))
+        named = validate_final(claim(GLENMOOR, "CONFIRMED"), [*records, solve, rival], [])
+        self.assertEqual((named["verdict"], named["location"]["lat"]), ("LEAD", GLENMOOR[0]))
+
+
+class TestLocateCommand(RunCase):
+    def locate(self, *options, replies=(FORTVILLE_LOOK,), command="locate"):
+        streams = [mock.Mock(returncode=0, stderr="", stdout=json.dumps(
+            {"type": "result", "result": reply, "total_cost_usd": 0.01})) for reply in replies]
+        printed = io.StringIO()
+        with mock.patch("geochallenge.agent.llm.subprocess.run", side_effect=streams) as run, \
+                mock.patch("geochallenge.agent.llm.ClaudeCodeLLM._workdir",
+                           return_value=self.tmp), \
+                mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": self.tmp,
+                                             "CLAUDE_BIN": sys.executable}), \
+                contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+            status = cli.main([command, self.image, *options])
+        models = [call.args[0][call.args[0].index("--model") + 1] for call in run.call_args_list]
+        return status, models, printed.getvalue()
+
+    def test_quick_asks_sonnet_once_and_prints_the_place(self):
+        status, models, text = self.locate("--quick")
+        self.assertEqual((status, models), (0, ["sonnet"]))
+        self.assertIn("LEAD: Fortville, Germany 48.100000,11.600000 +/- 125 km", text)
+
+    def test_the_whole_command_runs_its_tools_and_both_models(self):
+        self.gpu.return_value = True
+        self.image = shutil.copy(self.image, os.path.join(self.tmp, "my photo.jpg"))
+        folder = os.path.join(self.tmp, "my folder")
+
+        def tool(_self, tokens):
+            cli.build_parser().parse_args(tokens)  # a space in a path must not split it
+            ran.append(tokens[0])
+            return {"ok": True}
+        for options, tools, asked in (
+                ([], ["exif", "country", "ocr", "ris", "solve"], 2),  # inventory, first step
+                (["--quick"], ["exif"], 0),  # nothing leaves for a search site
+                (["--max-seconds", "900"], ["exif", "country", "ocr", "ris", "solve"], 2)):
+            brain, eyes, ran = Model(), Model(TestSearchAroundTheLook.SURE), []
+            with mock.patch("geochallenge.agent.make_llm", side_effect=[brain, eyes]), \
+                    mock.patch.object(loop.Executor, "run", tool), \
+                    mock.patch.object(loop, "_prelude_skip_reason", return_value=None), \
+                    mock.patch.dict(os.environ, {"CLAUDE_BIN": sys.executable}), \
+                    contextlib.redirect_stdout(io.StringIO()) as printed, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                status = cli.main(["locate", self.image, "--out", folder, *options])
+            self.assertEqual((status, [name for name in ran if name != "lens"]), (0, tools))
+            self.assertEqual((len(eyes.calls), len(brain.calls)), (1, asked), options)
+            self.assertIn("LEAD: Fortville, Germany", printed.getvalue())
+            os.remove(os.path.join(folder, "final.json"))  # each run wrote it there
+
+    def test_a_photo_stored_sideways_keeps_its_own_position(self):
+        tags = Image.Exif()
+        tags[0x0112] = 6  # the upright copy that other commands get has no position
+        tags.get_ifd(0x8825).update({1: "N", 2: (52.0, 30.0, 0.0), 3: "E", 4: (13.0, 24.0, 0.0)})
+        Image.new("RGB", (64, 48)).save(self.image, exif=tags)
+        self.assertIn("LEAD: unnamed place 52.500000,13.400000 +/- 0.1 km",
+                      self.locate("--quick")[2])
+
+    def test_every_run_has_its_own_folder_and_json(self):
+        folders = set()
+        for _ in range(2):
+            _status, _models, text = self.locate("--quick", "--json")
+            result = json.loads(text)
+            self.assertEqual(result["location"]["name"], "Fortville, Germany")
+            self.assertTrue(os.path.isfile(os.path.join(result["out"], "final.json")))
+            folders.add(result["out"])
+        self.assertEqual(len(folders), 2)
+
+    def test_another_backend_looks_with_its_own_model(self):
+        model = Model(FORTVILLE_LOOK)
+        with mock.patch("geochallenge.agent.make_llm", return_value=model) as make, \
+                mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": self.tmp}), \
+                contextlib.redirect_stdout(io.StringIO()) as printed, \
+                contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["locate", self.image, "--quick", "--llm", "chat", "--model", "m"])
+        self.assertEqual([call.kwargs["model"] for call in make.call_args_list], ["m"])
+        self.assertEqual(len(model.calls), 1)
+        self.assertIn("Fortville, Germany", printed.getvalue())
+
+    def test_the_agent_takes_the_look_with_claude_only(self):
+        for options, looked in ((["--llm", "claude"], ["sonnet"]),
+                                (["--llm", "claude", "--model", "haiku"], ["sonnet"]),
+                                (["--llm", "claude", "--look", "none"], []),
+                                (["--llm", "claude", "--text-only"], []),
+                                (["--llm", "opencode"], [])):
+            _status, models, _text = self.locate(*options, "--out", self.out, "--prelude", "",
+                                                 "--max-steps", "0", command="agent")
+            self.assertEqual(models, looked, options)
+
+    def test_a_missing_photo_or_program_is_named(self):
+        gone, agent = os.path.join(self.tmp, "gone.jpg"), ["--llm", "claude", "--out", self.out]
+        for command, program, told in (
+                (["locate", gone], sys.executable, "gone.jpg"),
+                (["locate", self.image], "/nonexistent/claude", "claude is not installed"),
+                (["agent", self.image, *agent], "/nonexistent/claude", "claude is not installed")):
+            with contextlib.redirect_stdout(io.StringIO()) as printed, \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": self.tmp,
+                                                 "CLAUDE_BIN": program}):
+                self.assertEqual(cli.main(command), 1)
+            self.assertIn(told, printed.getvalue())
+        for root, _folders, files in os.walk(self.tmp):
+            self.assertNotIn("trace.jsonl", files, root)  # no tool ran
+
+    def test_the_help_offers_no_look_only_where_that_works(self):
+        for command, offered in (("locate", False), ("agent", True)):
+            with contextlib.redirect_stdout(io.StringIO()) as printed, \
+                    self.assertRaises(SystemExit):
+                cli.main([command, "--help"])
+            about = re.findall(r"--look MODEL\s+(.*?)\n  --", printed.getvalue(), re.DOTALL)[-1]
+            self.assertEqual("`none`" in about, offered, about)
+
+    def test_the_model_can_be_named(self):
+        _status, models, text = self.locate("--quick", "--look", "opus")
+        self.assertEqual(models, ["opus"])
+        self.assertIn("Fortville, Germany", text)
+
+    def test_a_run_without_a_look_is_refused(self):
+        for options, why in ((["--quick", "--look", "none"], "name a model"),
+                             (["--llm", "session"], "the session itself looks")):
+            status, models, text = self.locate(*options)
+            self.assertEqual((status, models), (1, []), options)
+            self.assertIn(why, text)
+
+
+class TestPrintedAnswer(unittest.TestCase):
+    """What a person reads after `locate`: the verdict, where, and what the answer rests on."""
+
+    def text(self, verdict, location, evidence=(), estimate=None, **more):
+        return cli._located({"verdict": verdict, "location": location, "out": "runs/x",
+                             "evidence": list(evidence), "estimate": estimate, **more})
+
+    def estimate(self, *places):
+        return first.parse_look(look(*places, clues=("yellow road signs", "")))[0]
+
+    def test_a_record_is_named_as_the_basis_and_the_look_left_out(self):
+        look_ = self.estimate(("Germany", "Fortville", FORTVILLE, 0.7))
+        spot = {"lat": -31.2345678, "lon": 18.8765432}
+        solve = {"kind": "solver_found", **spot, "detail": "solve: FOUND frac50=0.12"}
+        for verdict in ("CONFIRMED", "LEAD"):
+            text = self.text(verdict, {"name": None, **spot, "uncertainty_km": 2.0}, [solve], look_)
+            self.assertIn(f"{verdict}: unnamed place -31.234568,18.876543 +/- 2 km", text)
+            self.assertIn("maps?q=-31.234568,18.876543", text)
+            self.assertIn("basis: solve: FOUND frac50=0.12", text)
+            self.assertNotIn("Fortville", text)
+
+    def test_a_confirmed_place_rests_on_the_record_that_confirmed_it(self):
+        # the ledger holds weaker records of the same point: the margin that `sites` found
+        # before its verify_pair, a solve that was run again because its rivals were unscored
+        spot = {"lat": 48.2, "lon": 11.6}
+        margin = {"kind": "site_margin", **spot, "detail": "not a confirmation"}
+        half = {"kind": "solver_found", **spot, "rivals_unscored": True, "detail": "a lead"}
+        whole = {"kind": "solver_found", **spot, "detail": "solve: FOUND"}
+        pair = {"kind": "verify_pair", **spot, "detail": "sites: 2/3 accepted"}
+        for records, basis in (([margin, pair], "sites: 2/3"), ([half, whole], "solve: FOUND")):
+            self.assertIn(f"basis: {basis}", self.text("CONFIRMED", spot, records))
+
+    def test_what_is_missing_is_not_the_basis(self):
+        for missing, shown in (("a Street View match", "a Street View match"),
+                               (["a second reference", "a match"], "a second reference; a match"),
+                               ({"sites": 3}, "{'sites': 3}"), (7, "7")):
+            text = self.text("LEAD", {"name": "Oakford", "lat": 48.2, "lon": 11.6},
+                             missing=missing)
+            self.assertIn("still missing: " + shown, text)
+            self.assertIn("basis: a point that a tool gave", text)
+
+    def test_the_verdict_decides_the_heading(self):
+        nothing = self.text("NONE", {"name": "?", "lat": 0.0, "lon": 0.0}, thought="no clue")
+        self.assertTrue(nothing.startswith("NONE: no clue"))
+        self.assertNotIn("maps?q=", nothing)
+        self.assertTrue(self.text("LEAD", {"name": "Bavaria"}).startswith(
+            "LEAD: Bavaria (no coordinates)"))
+
+    def test_a_run_cut_short_and_a_failed_look_are_told(self):
+        look_ = self.estimate(("Germany", "Fortville", FORTVILLE, 0.7))
+        text = self.text("LEAD", {key: look_[key] for key in ("name", "lat", "lon")}, (), look_,
+                         invalid="quota", thought="brain out of quota at the visual inventory")
+        self.assertIn("stopped early: brain out of quota at the visual inventory", text)
+        text = self.text("LEAD", {"name": "Oakford", "lat": 48.2, "lon": 11.6},
+                         no_look="LLM failed at the first look: no such model")
+        self.assertIn("no first look: LLM failed at the first look: no such model", text)
+        self.assertNotIn("stopped early", text)
+
+    def test_the_places_of_the_look(self):
+        look_ = self.estimate(("Germany", None, FORTVILLE, 0.4),
+                              ("Austria", "Glenmoor", GLENMOOR, 0.3))
+        text = self.text("LEAD", {key: look_[key] for key in ("name", "lat", "lon")}, (), look_,
+                         missing="any check")
+        self.assertNotIn("still missing", text)  # the line above says that nothing confirmed it
+        self.assertIn("places it could be: Germany 40%; Glenmoor, Austria 30%\n", text)
+        self.assertIn("\n- yellow road signs\n", text)
+        self.assertNotIn("\n- \n", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

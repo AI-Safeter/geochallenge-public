@@ -9,7 +9,7 @@ the MegaLoc similarity.
 import bisect
 import math
 
-from .vmatch import FRAC50_THRESHOLD as FOUND_MIN, sharp
+from .vmatch import FRAC50_THRESHOLD, sharp
 
 GRID_COLS, GRID_ROWS = 8, 6
 BOTTOM_STRIP = 0.86
@@ -135,6 +135,10 @@ def quality(inliers, matches, coverage_fraction, mean_confidence, median_error=0
             * (0.5 + 0.5 * mean_confidence) * sharpness)
 
 
+# the top's bar, higher than the one for a single pair: a solve compares hundreds of views.
+# Over 160 tiles without the place the best wrong pair scored 0.0035 (its second view 0.0034);
+# of 25 solves whose best view was at the place 23 scored 0.0193 or more (2026-12-22)
+FOUND_MIN = 0.01
 FOUND_K = 10.0
 VERDICT_NEIGHBOUR_M = 80.0
 VERDICT_FAR_M = 300.0
@@ -158,10 +162,11 @@ def dedupe_rows(rows):
 def place_verdict(rows, allow_found=True):
     """The one FOUND/LEAD/NONE rule, from full-size FOV-70 masked scores only.
 
-    FOUND: top masked frac50 >= 0.003 with near-certain matches (frac90 >= FRAC90_MIN),
-    a distinct pano within 80 m passing the same two tests, and top >= 10x every row
-    beyond 300 m. Stage B nominates only,
+    FOUND: top masked frac50 >= FOUND_MIN with near-certain matches (frac90 >= FRAC90_MIN),
+    a distinct pano within 80 m that passes as a single pair does (FRAC50_THRESHOLD), and
+    top >= 10x every row beyond 300 m. Stage B nominates only,
     so ``allow_found=False`` caps the outcome at LEAD.
+    NONE: a top under FRAC50_THRESHOLD, no more than 10x those far rows.
     """
     usable = [row for row in rows
               if row.get("frac50_masked") is not None and row.get("panoid")]
@@ -180,13 +185,13 @@ def place_verdict(rows, allow_found=True):
     far_max = far_row["frac50_masked"] if far_row else 0.0
     margin = top_score / far_max if far_max > 0 else None
     checks = {"top": top_score >= FOUND_MIN,
-              "two_view": neighbour_max >= FOUND_MIN,
+              "two_view": neighbour_max >= FRAC50_THRESHOLD,
               "far": far_max == 0 or top_score >= FOUND_K * far_max,
               # near-certain matches on the top view: foliage-only matches are diffuse
               "sharp": sharp(top.get("frac90"))}
     if all(checks.values()) and allow_found:
         outcome = "FOUND"
-    elif any(checks[key] for key in ("top", "two_view", "far")):
+    elif top_score >= FRAC50_THRESHOLD or checks["far"]:
         outcome = "LEAD"
     else:
         outcome = "NONE"

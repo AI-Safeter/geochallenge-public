@@ -6,6 +6,7 @@ Every entry except the PRUNED ones is offered to the brain (`lens` only with its
 key): the tools measure and check, whether or not the brain sees the photo. The `look`
 pseudo-command of a seeing brain is handled by the loop, not registered here.
 """
+import shlex
 from dataclasses import dataclass, replace
 
 
@@ -18,7 +19,9 @@ class Tool:
     cost: str             # free | low | medium | high
 
     def render(self, image, out):
-        return self.usage.replace("{image}", image).replace("{out}", out)
+        """The command line; the paths are quoted, as it is split like a shell's."""
+        return (self.usage.replace("{image}", shlex.quote(image))
+                .replace("{out}", shlex.quote(out)))
 
 
 REGISTRY = (
@@ -102,7 +105,7 @@ REGISTRY = (
          "resolves the abbreviation to towns, lists every OSM feature of a kind within "
          "45 km (default railway halts and stations; pass --kind for others, e.g. "
          "amenity=bus_station), fetches Commons photos of each, ranks them with MegaLoc "
-         "and runs verify_pair on the best 8 sites (~10-12 min). Give EVERY town read on "
+         "and runs verify_pair on the best 8 sites (~10-20 min). Give EVERY town read on "
          "the signs, each with its own --clue: two towns (the two directions of a "
          "platform sign) search only the line between them. Railway stops on the OSM "
          "lines through the sign towns are checked first (site_source line, "
@@ -220,7 +223,7 @@ REGISTRY = (
     Tool("scan", "scan",
          "Rank candidate tiles before a solve: each --cell LAT,LON (copy them from "
          "StreetCLIP cities, geocode-name hits; at most 8) becomes a 0.12-degree "
-         "tile whose Google Street View is compared with the photo by VPR only (~30-70 s a "
+         "tile whose Google Street View is compared with the photo by VPR only (~10-30 s a "
          "tile, no matcher), ranked by each tile's most photo-like view. --area S,W,N,E "
          "instead covers a small territory, "
          "island group or valley tile by tile (a box of up to 400 tiles): tiles without "
@@ -231,7 +234,7 @@ REGISTRY = (
          "of that area scan. A ranking of look-alikes, never a confirmation or a location.",
          "scan {image} --cell LAT,LON --cell LAT,LON --cell LAT,LON", "medium"),
     Tool("solve", "solve",
-         "Street View tile search (~10 min): compares the photo with the Google Street "
+         "Street View tile search (3-18 min): compares the photo with the Google Street "
          "View panoramas of one tile (at most 0.12 x 0.12 degrees) and returns the "
          "matching panorama's position; FOUND = the exact place, a confirming record. "
          "Needs no text or named site in the photo, only a tile that contains the place: "
@@ -239,7 +242,7 @@ REGISTRY = (
          "`scan` ranks several candidate tiles first.",
          "solve {image} --bbox S,W,N,E --out {out}/solve", "high"),
     Tool("terrain_locate", "terrain-locate",
-         "Mountain skyline locator (~20 min; for a mountain skyline with no street-level structure "
+         "Mountain skyline locator (~3-8 min; for a mountain skyline with no street-level structure "
          "to match, otherwise use solve): Crestline over a FOV ladder, judged by the "
          "fitted DEM-overlay residual. CONFIRMED-TERRAIN row = confirmation record. The box "
          "is at most 1200 km2 (about 0.3 x 0.4 degrees at 45-50 degrees latitude; larger "

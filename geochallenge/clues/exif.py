@@ -1,8 +1,11 @@
 """EXIF and GPS reader for images: position, FOV, timezone, embedded preview."""
 import math
 import os
+import re
 
 from PIL import Image
+
+from ..util import finite_number
 
 
 def _rational(value):
@@ -19,11 +22,13 @@ def _ref(value):
 
 
 def _dms(dms, ref):
-    if not dms:
+    """Signed degrees; None without the letter that says which half of the globe."""
+    ref = str(_ref(ref) or "").strip("\0 ").upper()
+    if not dms or ref not in ("N", "S", "E", "W"):
         return None
     deg, minutes, seconds = (_rational(part) for part in dms)
     result = deg + minutes / 60.0 + seconds / 3600.0
-    if _ref(ref) in ("S", "W"):
+    if ref in ("S", "W"):
         result = -result
     return round(result, 7)
 
@@ -92,7 +97,7 @@ def read(path):
             try:
                 out["fov_h_deg"] = fov_from_focal_35mm(float(out["focal_35mm"]), width, height)
                 out["fov_source"] = "focal_35mm"
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, ZeroDivisionError):  # 0 mm: not known
                 pass
         elif out.get("focal_mm") is not None and out.get("focal_plane_x_res") is not None:
             try:
@@ -100,7 +105,7 @@ def read(path):
                     float(out["focal_mm"]), float(out["focal_plane_x_res"]),
                     out.get("focal_plane_unit"), width)
                 out["fov_source"] = "focal_plane"
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, ZeroDivisionError):
                 pass
         if gps:
             block = {}
@@ -110,17 +115,17 @@ def read(path):
                 block["lat"] = lat
             if lon is not None:
                 block["lon"] = lon
-            if gps.get(6) is not None:
-                block["altitude_m"] = round(_rational(gps.get(6)), 1)
-            if gps.get(17) is not None:  # GPSImgDirection: camera compass heading
-                block["img_direction"] = round(_rational(gps.get(17)), 1)
+            altitude, heading = finite_number(gps.get(6)), finite_number(gps.get(17))
+            if altitude is not None:
+                block["altitude_m"] = round(altitude, 1)
+            if heading is not None:  # GPSImgDirection: camera compass heading
+                block["img_direction"] = round(heading, 1)
                 block["img_direction_ref"] = _ref(gps.get(16)) or "T"
-            if gps.get(7) is not None:  # GPSTimeStamp (UTC)
-                stamp = [_rational(part) for part in gps.get(7)]
-                date = "".join(str(part) for part in (gps.get(29) or []))
-                block["gps_datetime"] = (f"{date[:4]}-{date[4:6]}-{date[6:8]} "
-                                        f"{int(stamp[0]):02d}:{int(stamp[1]):02d} UTC"
-                                        if date else f"{int(stamp[0]):02d}:{int(stamp[1]):02d} UTC")
+            stamp = [finite_number(part) for part in gps.get(7) or ()][:2]  # GPSTimeStamp (UTC)
+            if len(stamp) == 2 and None not in stamp:
+                date = re.sub(r"\D", "", str(gps.get(29) or ""))  # GPSDateStamp: 2026:08:02
+                day = f"{date[:4]}-{date[4:6]}-{date[6:]} " if len(date) == 8 else ""
+                block["gps_datetime"] = f"{day}{int(stamp[0]):02d}:{int(stamp[1]):02d} UTC"
             if "lat" in block and "lon" in block:
                 block["maps"] = f"https://www.google.com/maps?q={block['lat']},{block['lon']}"
             if block:
