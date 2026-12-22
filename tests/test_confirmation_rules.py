@@ -15,6 +15,7 @@ from geochallenge import sites as sites_mod
 from geochallenge.agent.loop import (RunFiles, _name_conflicts, _rerun_command, budget_final,
                                      evidence_from, run_agent, summarize, validate_final)
 
+from geochallenge.util import haversine_km
 from agent_helpers import QueryCase, ScriptedLLM, command, done
 
 HALT = (47.6012, 9.8123)      # "Lindenau Halt", a made-up stop
@@ -562,17 +563,47 @@ class TestSamePlaceTolerance(unittest.TestCase):
         self.assertEqual(verdicts(evidence)[:2], ("CONFIRMED", "CONFIRMED"))
 
     def test_sites_landmark_and_solve_camera_point_agree(self):
-        evidence = [sites_star(HALT, "Lindenau Halt"), solve_found(CAMERA)]
-        self.assertEqual(verdicts(evidence)[:2], ("CONFIRMED", "CONFIRMED"))
-        self.assertEqual(verdicts(evidence[::-1])[:2], ("CONFIRMED", "CONFIRMED"))
+        for solve in (solve_found(CAMERA), {**solve_found(CAMERA), "rivals_unscored": True}):
+            evidence = [sites_star(HALT, "Lindenau Halt"), solve]
+            self.assertEqual(verdicts(evidence)[:2], ("CONFIRMED", "CONFIRMED"))
+            self.assertEqual(verdicts(evidence[::-1])[:2], ("CONFIRMED", "CONFIRMED"))
 
     def test_genuine_conflicts_still_lead(self):
         for second in (sites_star(HOMONYM), sites_star(NEIGHBOUR, "Hofen Halt"),
-                       solve_found(NEIGHBOUR)):
+                       solve_found(NEIGHBOUR),
+                       {**solve_found(NEIGHBOUR), "rivals_unscored": True}):
             evidence = found_records() + [second]
             verdict, budget, missing = verdicts(evidence)
             self.assertEqual((verdict, budget), ("LEAD", "LEAD"), second)
             self.assertIn("conflicting confirmations", missing)
+            self.assertEqual("solve LEAD" in missing, "rivals_unscored" in second)
+            # the radius reaches the other place, though a lead beside the answer agrees
+            beside = {"kind": "verify_lead", "place": "x", "lat": HALT[0], "lon": HALT[1]}
+            apart = haversine_km(*HALT, second["lat"], second["lon"])
+            for final in (validate_final({"verdict": "LEAD", "location": {
+                    "name": "x", "lat": HALT[0], "lon": HALT[1]}}, evidence + [beside], []),
+                    budget_final(evidence + [beside], [])):
+                self.assertAlmostEqual(final["location"]["uncertainty_km"], apart, delta=0.06)
+
+    def test_a_claim_beside_a_held_solve_is_answered_at_the_right_record(self):
+        def answers(solve, claim, others=()):
+            others = found_records() + list(others)
+            for evidence in ([solve] + others, others + [solve]):
+                location = validate_final({"verdict": "CONFIRMED", "location": claim},
+                                          evidence, [])["location"]
+                yield location["name"], (location["lat"], location["lon"])
+        # it contradicts the corridor and the claim names it: its point
+        held = {**solve_found(NEIGHBOUR), "rivals_unscored": True}
+        claim = {"name": "Kelmora", "lat": NEIGHBOUR[0], "lon": NEIGHBOUR[1]}
+        self.assertEqual(set(answers(held, claim)), {("Kelmora", NEIGHBOUR)})
+        # the same, with a confirmed place 3 km from the claim
+        self.assertEqual(set(answers(held, claim, [sites_star(north(HALT, 11.0), "Hofen Halt")])),
+                         {("Kelmora", NEIGHBOUR)})
+        # it agrees with the corridor and the claim, 6 km off, fits neither: the confirmed place
+        held = {**solve_found(CAMERA), "rivals_unscored": True}
+        off = north(HALT, 6.0)
+        self.assertEqual(set(answers(held, {"name": "Kelmora", "lat": off[0], "lon": off[1]})),
+                         {("Lindenau Halt", HALT)})
 
     def test_budget_final_picks_one_record_whatever_the_order(self):
         evidence = [sites_star(VILLAGE)] + found_records()
@@ -653,6 +684,9 @@ class TestOrderIndependentRetraction(unittest.TestCase):
         for result in self.both_orders([solve_found(HALT)], amb):
             self.assertEqual(result[:2], ("LEAD", "LEAD"))
             self.assertIn("checked that site", result[2])
+        final = validate_final({"verdict": "LEAD"}, [solve_found(HALT)] + records(
+            self.OTHER, amb), [])
+        self.assertGreaterEqual(final["location"]["uncertainty_km"], 25.0)
 
     def test_every_order_gives_the_same_verdict(self):
         import itertools

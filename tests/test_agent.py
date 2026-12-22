@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 
-from geochallenge.agent.loop import (evidence_from, parse_action, run_agent,
+from geochallenge.agent.loop import (budget_final, evidence_from, parse_action, run_agent,
                                      validate_final)
 from geochallenge.agent.registry import catalog_text, check_command, parse_command
 
@@ -147,6 +147,28 @@ class TestTileSolveShape(unittest.TestCase):
     def test_lead_tile_is_not_confirming(self):
         lead = dict(self.tile, verdict="LEAD")
         self.assertEqual(evidence_from("solve q.png --out o", lead), [])
+
+    def test_a_solve_with_an_unscored_rival_places_a_lead_only(self):
+        # two panoramas matched: the judge keeps the spot whatever else is on record or
+        # claimed, as it did for the FOUND, but confirms nothing
+        lead = dict(self.tile, verdict="LEAD", rivals_unscored=True)
+        found = evidence_from("solve q.png --out o", lead)
+        self.assertIn("a lead, not a confirmation", found[0]["detail"])
+        halt = {"kind": "corridor_lead", "place": "Fortville", "lat": 1.0, "lon": 2.0}
+        spot = (self.tile["top"]["lat"], self.tile["top"]["lon"])
+        for claim in ({"name": "Kelmora", "lat": spot[0], "lon": spot[1]},
+                      {"name": "Fortville", "lat": 1.0, "lon": 2.0}, {}):
+            for verdict in ("CONFIRMED", "LEAD"):
+                final = validate_final({"verdict": verdict, "location": claim}, found + [halt],
+                                       [], points=[spot, (1.0, 2.0)])
+                self.assertEqual((final["verdict"], final["location"]["lat"],
+                                  final["location"]["lon"]), ("LEAD", *spot))
+        for final in (validate_final({"verdict": "CONFIRMED"}, found, []),
+                      budget_final([halt] + found, [])):
+            self.assertEqual((final["verdict"], final["location"]["lat"]), ("LEAD", spot[0]))
+            self.assertIn("not every look-alike spot", final["missing"])
+        self.assertEqual(validate_final({"verdict": "LEAD"}, found, [])["location"]
+                         ["uncertainty_km"], 2.0)
 
     def test_none_top_is_not_confirming(self):
         empty = dict(self.tile, verdict="NONE", top=None)
@@ -383,6 +405,14 @@ class TestValidateFinal(unittest.TestCase):
         far = {"step": 2, "kind": "site_margin", "lat": -23.51, "lon": -60.95}
         final = validate_final({"verdict": "LEAD"}, [ris, far], [])
         self.assertGreater(final["location"]["uncertainty_km"], 100.0)  # a far rival widens it
+
+    def test_a_passed_check_claimed_as_a_lead_keeps_its_own_radius(self):
+        # a session claimed a solve FOUND as a LEAD: the answer read "+/- 25 km"
+        for kind, radius in (("solver_found", 2.0), ("verify_pair", 5.0),
+                             ("terrain_confirmed", 5.0)):
+            record = {"step": 3, "kind": kind, "place": None, "lat": -22.5, "lon": -61.0}
+            final = validate_final({"verdict": "LEAD"}, [record], [])
+            self.assertEqual(final["location"]["uncertainty_km"], radius)
 
     def test_lead_from_one_verify_pass_is_two_km(self):
         lead = {"step": 3, "kind": "verify_lead", "place": "Example Gate",

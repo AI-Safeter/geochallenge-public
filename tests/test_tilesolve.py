@@ -217,6 +217,89 @@ class TestStageCCount(unittest.TestCase):
         self.assertEqual((log[0]["views"], log[0]["scored"]), (4, 2))
 
 
+class TestUnscoredRivals(unittest.TestCase):
+    """The far check passes on a rival it never saw. A benchmark tile's wrong pair (0.0035 and
+    0.0034, 152 km off) was a LEAD only because a rival was scored before the time ran out."""
+
+    PLACE = {"a": (0.0, 0.02), "b": (0.0001, 0.021), "c": (0.0002, 0.02)}  # "b" is the seed
+    SECOND = {name: (spot[0], 0.0021, 0.04) for name, spot in PLACE.items()}  # after a rival
+
+    def solve(self, top=0.04, rivals=(0.02,), cut="", broken="", missing="", gap=(), dead="",
+              place=None):
+        """run() on made-up panoramas, {name: (latitude, stage-B score, stage-C score)}: three
+        at the place, one look-alike per latitude in ``rivals``. ``cut``: the time runs out in
+        stage B, or before this panorama's views are scored; ``broken``: its views fail in the
+        matcher; ``missing``: they cannot be downloaded; ``gap``: one view of it cannot;
+        ``dead``: the matcher is lost when it comes to this panorama."""
+        spots = {**(place or {name: (*spot, top) for name, spot in self.PLACE.items()}),
+                 **{f"r{k}": (lat, 0.0025, 0.0025) for k, lat in enumerate(rivals)}}
+        panos = [{"panoid": name, "lat": spot[0], "lon": 0.0} for name, spot in spots.items()]
+
+        def roma(session, paths, positions=None, errors=None, **_kwargs):
+            if cut in (["stage B"] if positions else paths):
+                errors.append("out of time (104/230 views scored)")
+            if dead in paths and not positions:
+                errors.append("roma: CUDA error: device lost (0/10 views scored)")
+            return {path: spots[path][1 if positions else 2] for path in paths
+                    if positions or path not in (cut, broken, dead)}
+
+        def views(tasks, cache):
+            return [{"pano": pano, "yaw": yaw, "path": pano["panoid"]} for pano, yaw in tasks
+                    if pano["panoid"] != missing and (pano["panoid"], yaw) != gap]
+        with mock.patch.object(tilesolve, "coverage_panos", lambda box: panos), \
+                mock.patch.object(tilesolve, "fetch_headings", lambda panos, cache: []), \
+                mock.patch.object(tilesolve, "rank_by_vpr", lambda groups, session, **kw: [
+                    {"pano": pano, "best": (0.5, 0.0, pano["panoid"])} for pano in panos]), \
+                mock.patch.object(tilesolve, "older_near", lambda cluster: []), \
+                mock.patch.object(tilesolve, "fetch_views", views), \
+                mock.patch.object(tilesolve, "roma_frac50", roma):
+            return tilesolve.run("q.png", "0,0,1,1", None, cache=mock.Mock(downloads=0))
+
+    def test_a_found_with_an_unscored_rival_is_a_lead(self):
+        for case in (dict(cut="r0"), dict(cut="c"), dict(cut="stage B"),  # half-way, not begun
+                     dict(cut="c", top=0.06), dict(cut="stage B", top=0.06),  # however strong
+                     dict(cut="r0", rivals=[0.0012]),  # 130 m off: its panoramas reach further
+                     dict(broken="r0"), dict(broken="r1", rivals=[0.02, 0.0201]),  # one spot
+                     dict(missing="r0"), dict(gap=("r0", 45.0)),
+                     dict(missing="r0", place=self.SECOND),  # the place comes after it
+                     dict(broken="r0", place=self.SECOND),
+                     dict(rivals=[0.02 * k for k in range(1, 13)])):  # a 13th spot
+            result = self.solve(**case)
+            self.assertEqual((result["verdict"], result.get("rivals_unscored")),
+                             ("LEAD", True), case)
+            self.assertTrue(all(result["gate_checks"].values()), case)
+            self.assertIn(result["top"]["panoid"], self.PLACE, case)
+            self.assertIn("not every look-alike spot", result["reading"])
+            self.assertIn("may claim", result["reading"])
+            self.assertNotIn("FOUND needs", result["reading"])  # its top is far above that
+            if "cut" in case or "missing" in case:  # a session may solve the box again
+                self.assertTrue(result["partial"], case)
+                self.assertEqual(result["error"].startswith("download failed"), "missing" in case)
+                self.assertIn("the LEAD rests on those", result["error"])
+
+    def test_a_found_stands_when_no_rival_is_missing(self):
+        for case in (dict(), dict(rivals=[0.02 * k for k in range(1, 12)]),
+                     dict(gap=("a", 45.0)),  # a view of the place itself
+                     dict(cut="c", rivals=[]),  # cut inside the tile's only spot
+                     dict(top=0.05)):  # so strong that the run stops by itself
+            result = self.solve(**case)
+            self.assertEqual(result["verdict"], "FOUND", case)
+            self.assertNotIn("rivals_unscored", result)
+            if "cut" in case:
+                self.assertIn("the FOUND stands", result["error"])
+
+    def test_a_dead_matcher_is_not_asked_for_the_next_spot(self):
+        log = self.solve(dead="r0", place=self.SECOND)["stages"]["stage_c_log"]
+        self.assertEqual([entry["scored"] for entry in log], [0])
+
+    def test_the_run_stops_by_itself_on_a_strong_match_only(self):
+        # the last: a view 100 m from the top has a third of its score
+        unsettled = {"a": (0.0, 0.03, 0.03), "b": (0.00045, 0.02, 0.06),
+                     "c": (-0.00045, 0.01, 0.02)}
+        for case, spots in ((dict(top=0.04), 2), (dict(top=0.05), 1), (dict(place=unsettled), 2)):
+            self.assertEqual(len(self.solve(**case)["stages"]["stage_c_log"]), spots, case)
+
+
 class TestLowSeeds(unittest.TestCase):
     """A benchmark photo (2026-12-12): on its true tile, 40 m thinning sampled a panorama 25 m
     from the place (stage B 0.0006, under the 0.002 seed) and never the one at it, which

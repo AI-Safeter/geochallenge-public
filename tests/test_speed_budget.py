@@ -21,7 +21,7 @@ from geochallenge.agent.llm import (ClaudeCodeLLM, LLMError, LLMQuotaError, Open
                                     claude_quota, opencode_limit)
 from geochallenge.agent.loop import (PRELUDE_TOOLS, RULES, _prompt, prelude_item, run_agent,
                                      sites_skip_reason, time_line, time_refusal)
-from geochallenge.agent.loop import ACTION_FORMAT
+from geochallenge.agent.loop import ACTION_FORMAT, evidence_from
 from geochallenge.agent.registry import brain_registry, catalog_text
 
 from agent_helpers import QueryCase, ScriptedLLM, command, done, trace
@@ -448,6 +448,14 @@ class TestPrompt(Case):
         self.assertIn("- [high] sites IMAGE --out OUT/sites", user["content"])
         self.assertIn(f"QUERY IMAGE (IMAGE in commands): {self.image}", user["content"])
         self.assertEqual(user["content"].count(self.image), 1)
+
+    def test_the_ledger_tells_a_solve_that_is_a_lead_from_one_that_confirms(self):
+        top = {"lat": 1.0, "lon": 2.0, "frac50": 0.04}
+        held = evidence_from("solve q --out o", {"verdict": "LEAD", "rivals_unscored": True,
+                                                 "top": top})
+        user = _prompt(self.state(evidence=held), brain_registry(vision=False), 8)[1]["content"]
+        self.assertIn("confirm, unless the line says a lead):\n- [solver_found]", user)
+        self.assertIn("a lead, not a confirmation: rivals unscored", user)
 
     def test_the_last_result_is_shown_once(self):
         result = {"verdict": "NONE", "detail": "x" * 40}

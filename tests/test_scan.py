@@ -1,5 +1,6 @@
 """scan: VPR-only ranking of candidate solve tiles."""
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -368,6 +369,41 @@ class TestSolveDeadline(unittest.TestCase):
     def test_fast_chunks_all_run(self):
         out, errors, _ended = self.run_chunks(1.0, 1050.0)
         self.assertEqual((len(out), errors), (80, []))
+
+    def test_a_lost_gpu_is_a_matcher_failure_and_one_bad_view_is_not(self):
+        # it answers with an error per view and none for the call: no reason to say "no match"
+        class LosesItsGpu:
+            def roma(self, chunk):
+                return {"results": [{"image": path, "error": "CUDA error: device lost"}
+                                    if path == "v3" or int(path[1:]) >= 8 else
+                                    {"image": path, "certainty_fraction_masked": 0.01}
+                                    for path in chunk]}
+        errors = []
+        out = tilesolve.roma_frac50(LosesItsGpu(), [f"v{i}" for i in range(32)], errors=errors)
+        self.assertEqual(len(out), 7)
+        self.assertEqual(errors, ["roma: CUDA error: device lost (7/32 views scored)"])
+
+    def test_a_view_is_in_the_cache_whole_or_not_at_all(self):
+        # any file under its final name is reused, so half a view would stay for good
+        from geochallenge.providers import streetview_web as sv
+        out = os.path.join(tempfile.mkdtemp(), "view.jpg")
+        with mock.patch.object(sv, "http_bytes_keepalive", lambda url, timeout: b"half"), \
+                mock.patch("os.replace", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            sv.thumb("pano", 0, out)
+        self.assertFalse(os.path.exists(out))
+
+    def test_unreadable_files_are_no_lost_matcher(self):
+        # a killed download left them: the next chunk and the next spot are still scored
+        class Matcher:
+            def roma(self, chunk):
+                return {"results": [{"image": path, "error": "cannot read image"}
+                                    if int(path[1:]) < 8 else
+                                    {"image": path, "certainty_fraction_masked": 0.01}
+                                    for path in chunk]}
+        errors = []
+        out = tilesolve.roma_frac50(Matcher(), [f"v{i}" for i in range(10)], errors=errors)
+        self.assertEqual((sorted(out), errors), (["v8", "v9"], []))
 
     def test_on_the_cpu_the_first_roma_chunk_is_costed_before_it_starts(self):
         class CpuMatcher:

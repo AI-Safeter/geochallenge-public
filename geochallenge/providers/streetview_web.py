@@ -71,8 +71,10 @@ def thumb(panoid, yaw, out, pitch=0, fov=80, w=1200, h=800, timeout=30):
     parent = os.path.dirname(out)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    with open(out, "wb") as handle:
+    partial = f"{out}.{os.getpid()}.part"  # a killed run never leaves half a view under ``out``
+    with open(partial, "wb") as handle:
         handle.write(data)
+    os.replace(partial, out)
     return {"path": out, "bytes": len(data), "panoid": panoid, "yaw": yaw,
             "fov": fov, "width": w, "height": h}
 

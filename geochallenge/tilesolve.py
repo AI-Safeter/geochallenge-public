@@ -196,9 +196,9 @@ def roma_frac50(session, paths, positions=None, early_exit=False, errors=None, e
                 deadline=None):
     """frac50 per path from RoMa (chunked), with an optional early exit.
 
-    On a matcher failure, or once ``deadline`` (time.time()) has passed, the paths scored so
-    far are returned and the reason is appended to ``errors``, so the caller can mark its
-    result partial.
+    On a matcher failure (every view of a chunk fails once the GPU is lost), or once
+    ``deadline`` (time.time()) has passed, the paths scored so far are returned and the reason
+    is appended to ``errors``, so the caller can mark its result partial.
     """
     on_cpu = str(getattr(session, "device", "") or "").startswith("cpu")
     out, slowest = {}, (CPU_ROMA_CHUNK_GUESS_S if on_cpu else 0.0)
@@ -211,11 +211,13 @@ def roma_frac50(session, paths, positions=None, early_exit=False, errors=None, e
         began, loaded = time.time(), getattr(session, "load_seconds", None) is not None
         reply = session.roma(chunk)
         slowest = max(slowest, call_seconds(session, began, loaded))
-        if "error" in reply:
+        results = reply.get("results") or [{"error": reply.get("error") or "no result"}]
+        if all(row.get("error") not in (None, "cannot read image") for row in results):
             if errors is not None:
-                errors.append(f"roma: {reply['error']} ({len(out)}/{len(paths)} views scored)")
+                errors.append(f"roma: {results[0]['error']} "
+                              f"({len(out)}/{len(paths)} views scored)")
             return out
-        for row in reply.get("results", []):
+        for row in results:
             if not row.get("error"):
                 masked = row.get("certainty_fraction_masked")
                 out[row["image"]] = float(masked if masked is not None
@@ -303,9 +305,10 @@ def fine_pool(tile_panos, top, searched):
 
 def partial_error(errors, verdict, scored):
     """The header of a cut-short solve: why, how much was scored, what the verdict means."""
-    head = "ran out of time" if errors[0].startswith("out of time") else "matcher failed"
-    tail = ("so NONE does not rule this bbox out" if verdict == "NONE"
-            else f"the {verdict} rests on those")
+    head = ("ran out of time" if errors[0].startswith("out of time") else
+            "download failed" if errors[0].startswith("no view") else "matcher failed")
+    tail = {"NONE": "so NONE does not rule this bbox out",
+            "FOUND": "the FOUND stands"}.get(verdict, f"the {verdict} rests on those")
     return f"{head}, result is partial: {errors[0]}; {scored} views were scored in all; {tail}"
 
 
@@ -327,9 +330,12 @@ def verdict_reading(gate):
            "far": (f"a row {gate.get('far_m')} m from the top scored {gate['far_max']}; "
                    f"the top's {top['frac50_masked']} must be 10x every row beyond 300 m"),
            "sharp": "the top's matches are diffuse (foliage-like)"}
-    text = (f"LEAD: failed {', '.join(failed)}: " + "; ".join(why[key] for key in failed)
-            if failed else "LEAD: every check passed, but no refinement ran")
-    text += f" (FOUND needs a top of {FRAC50_THRESHOLD} or more)"
+    if gate.get("rivals_unscored"):
+        text = "LEAD: every check passed, but not every look-alike spot in this tile was scored"
+    else:
+        text = (f"LEAD: failed {', '.join(failed)}: " + "; ".join(why[key] for key in failed)
+                if failed else "LEAD: every check passed, but no refinement ran")
+        text += f" (FOUND needs a top of {FRAC50_THRESHOLD} or more)"
     if gate.get("stage_b_only"):
         text += "; these are stage B's rows: stage C refined nothing"
     # a 0.0012 top is noise, and a diffuse one a foliage look-alike: neither is a point
@@ -372,6 +378,22 @@ def seed_clusters(rows):
     if clusters:
         return clusters, False
     return spread((row for row in rows if row["frac50"] > 0), LOW_SEEDS), True
+
+
+def strong_accept(rows):
+    """Where stage C stops by itself, later clusters unseen: a top of EARLY_TOP or more, a
+    second panorama beside it, and nothing beyond 60 m near its score."""
+    found = summarize(rows, neighbour_radius=STAGE_C_NEIGHBOUR_M, require_different_pano=True)
+    return found["verdict"] == "FOUND" and found["top"]["frac50"] >= EARLY_TOP
+
+
+def rival_unscored(clusters, log, top):
+    """Whether a look-alike spot, a seed other than ``top``'s own, was never refined, or only
+    in part: the gate's far check passes on a rival it never saw."""
+    whole = [entry["cluster"] for entry in log if 0 < entry["scored"] == entry["wanted"]]
+    return any([row["lat"], row["lon"]] not in whole
+               and haversine_km(row["lat"], row["lon"], top["lat"], top["lon"]) * 1000
+               > STAGE_C_RADIUS_M for row in clusters)
 
 
 def older_near(cluster):
@@ -421,6 +443,8 @@ def stage_c(clusters, tile_panos, cache, session, log=None, errors=None, deadlin
                           | {(cluster["yaw"] - 15) % 360, (cluster["yaw"] + 15) % 360})
         tasks = [(pano, heading) for pano in near for heading in headings]
         fetched = fetch_views(tasks, cache)
+        if errors is not None and not fetched:
+            errors.append("no view of a spot could be downloaded")
         errors_before = len(errors) if errors is not None else 0
         extra = {}
         frac = roma_frac50(session, [item["path"] for item in fetched], errors=errors,
@@ -441,16 +465,13 @@ def stage_c(clusters, tile_panos, cache, session, log=None, errors=None, deadlin
         if log is not None:
             log.append({"cluster": [cluster["lat"], cluster["lon"]],
                         "before": cluster["frac50"], "after": round(best_after, 4),
-                        "panos": len(near), "views": len(fetched),
+                        "panos": len(near), "wanted": len(tasks), "views": len(fetched),
                         "scored": len(cluster_rows)})
         rows.extend(cluster_rows)
         rows.sort(key=lambda row: -row["frac50"])
         if errors is not None and len(errors) > errors_before:
-            break  # the matcher is down: later clusters would only download views
-        summary = summarize(rows, neighbour_radius=STAGE_C_NEIGHBOUR_M,
-                            require_different_pano=True)
-        if (summary["verdict"] == "FOUND"
-                and (summary["top"] or {}).get("frac50", 0) >= EARLY_TOP):
+            break  # out of time, or the matcher is down
+        if strong_accept(rows):
             break  # cluster-wise verification: stop only on a strong accept
     rows.sort(key=lambda row: -row["frac50"])
     return rows
@@ -562,6 +583,7 @@ def run(image, bbox, session, cache=None, deadline=None):
     result["stage_b_summary"] = {key: stage_b_summary[key]
                                  for key in ("verdict", "neighbour_ok", "far_max")}
     clusters, low_seeds = seed_clusters(rows)
+    cut = bool(errors)  # views never ranked, or never scored by stage B
     log = []
     refined = []
     if clusters:
@@ -586,6 +608,11 @@ def run(image, bbox, session, cache=None, deadline=None):
     gate_rows, allow_found = gated_rows(rows, refined, clusters, low=low_seeds)
     gate = place_verdict(gate_rows, allow_found=allow_found)
     gate["stage_b_only"] = bool(clusters) and not refined and not low_seeds
+    ended = not errors and strong_accept(refined)  # stopped by itself on a strong match
+    if gate["verdict"] == "FOUND" and not ended and (
+            cut or rival_unscored(clusters, log, gate["top"])):
+        gate.update(verdict="LEAD", rivals_unscored=True)
+        result["rivals_unscored"] = True
     # the verdict and its reading go first, ahead of the long row list
     head = {"verdict": gate["verdict"], "reading": verdict_reading(gate)}
     if errors:

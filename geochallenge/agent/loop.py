@@ -937,7 +937,8 @@ def _corridor_records(tokens, result, prior):
 def evidence_from(command, result, files=None, prior=None):
     """Checks in one tool result, as evidence records.
 
-    Only ``solver_found`` (the solve gate passed), ``terrain_confirmed`` and
+    Only ``solver_found`` (the solve gate passed; with ``rivals_unscored`` it places a LEAD
+    and contests other confirmations, but confirms nothing), ``terrain_confirmed`` and
     ``verify_pair`` can confirm; ``verify_pair`` means >= 2 accepted
     references of one site with no unscored rival: a corridor FOUND or a sites
     row marked verified. A ``site_margin`` is a lead: the dense score fires on
@@ -1006,12 +1007,17 @@ def evidence_from(command, result, files=None, prior=None):
         if isinstance(top, list):
             top = top[0] if top else None
         verdict = result.get("verdict") or (top or {}).get("verdict")
-        if verdict == "FOUND" and isinstance(top, dict) and top.get("lat") is not None:
+        held = result.get("rivals_unscored")  # every check passed, a rival went unscored
+        if ((verdict == "FOUND" or held) and isinstance(top, dict)
+                and top.get("lat") is not None):
             evidence.append({"kind": "solver_found", "place": None,
                              "lat": top.get("lat"), "lon": top.get("lon"),
-                             "detail": f"{name}: FOUND frac50={top.get('frac50')} "
+                             **({"rivals_unscored": True} if held else {}),
+                             "detail": f"{name}: {verdict} frac50={top.get('frac50')} "
                                        f"neighbour_ok={result.get('neighbour_ok')} "
-                                       f"z={top.get('z')} consistency={top.get('consistency')}"})
+                                       f"z={top.get('z')} consistency={top.get('consistency')}"
+                                       + ("; a lead, not a confirmation: rivals unscored"
+                                          if held else "")})
     elif name == "terrain-locate" and isinstance(result, dict):
         best = result.get("best") or {}
         if (result.get("verdict") == "CONFIRMED-TERRAIN"
@@ -1080,7 +1086,9 @@ def _km(first, second):
 def _label(record):
     kind = record.get("kind")
     what = ("corridor FOUND" if record.get("source") == "corridor" else
-            "sites row verified" if kind == "verify_pair" else CONFIRM_LABELS.get(kind, kind))
+            "sites row verified" if kind == "verify_pair" else
+            "solve LEAD, rivals unscored" if record.get("rivals_unscored") else
+            CONFIRM_LABELS.get(kind, kind))
     step = f", step {record['step']}" if record.get("step") is not None else ""
     return f"{what} at {record.get('place') or '?'} {record.get('lat')},{record.get('lon')}{step}"
 
@@ -1184,6 +1192,11 @@ def _answer_name(record, active):
     """The record's place, else the place of an agreeing named confirmation."""
     return record.get("place") or next((item["place"] for item in _ranked(active)
                                         if item.get("place")), None)
+
+
+def _sure(active):
+    """The active confirmations that may confirm: not a solve with unscored rivals."""
+    return [record for record in active if not record.get("rivals_unscored")]
 
 
 def _confirming_record(active, location):
@@ -1299,7 +1312,8 @@ TOOL_POINTS_MAX = 20000
 # stop; a ris match lead is a geocoded street or address, and a street can run for
 # kilometres; a written place name is often a destination (OCR read it: 25 km; only the
 # brain's eyes did: 100 km)
-LEAD_RADIUS_KM = {"verify_lead": 2.0, "photosphere_lead": 2.0, "corridor_lead": 5.0,
+LEAD_RADIUS_KM = {"solver_found": 2.0, "verify_pair": 5.0, "terrain_confirmed": 5.0,
+                  "verify_lead": 2.0, "photosphere_lead": 2.0, "corridor_lead": 5.0,
                   "ris_match_lead": 5.0,
                   **seen.NAMED_PLACE_KM}
 CORRIDOR_RECORD_KINDS = ("corridor_lead", "corridor_ambiguous", "corridor_none")
@@ -1356,6 +1370,9 @@ def _gap(record, rerun=False, failed=None):
         return f"corridor LEAD at {place}: too few accepted references"
     if kind == "verify_lead":
         return f"verify pass at {place}: one reference, rivals unscored"
+    if kind == "solver_found" and record.get("rivals_unscored"):
+        return (f"solve LEAD at {place}: every check passed, but not every look-alike spot in "
+                "its tile was scored")
     if kind == "photosphere_lead":
         return (f"photosphere pass at {place}: one Google Maps user photo passed verify_pair "
                 "at the sphere's recorded position; no rival was scored")
@@ -1455,7 +1472,7 @@ def _lead_location(location, hypotheses, evidence, region=None, prefer=None, cla
     ``claimed``: claimed coordinates that match a tool point (_claimed_point), which
     rank at CLAIMED_POINT_STRENGTH with their own radius.
     """
-    _active, retracted = _confirmations(evidence)
+    active, retracted = _confirmations(evidence)
     weak = {id(record) for record, _why in retracted}
 
     def strength(record):
@@ -1494,8 +1511,10 @@ def _lead_location(location, hypotheses, evidence, region=None, prefer=None, cla
     others = [haversine_km(lat, lon, item[0], item[1])
               for item in candidates[1:]]
     site = None if id(ranked[0]) in weak else LEAD_RADIUS_KM.get(ranked[0].get("kind"))
+    against = [km for km in (_km((lat, lon), _coords(record)) for record in active)
+               if km > CONFLICT_KM]  # confirmations elsewhere: the radius reaches the next
     if site is not None:  # a site-level record: its own radius, wider only if a rival is
-        uncertainty = round(max(site, min(others)), 1) if others else site
+        uncertainty = round(max(site, min(others, default=0), min(against, default=0)), 1)
     else:
         uncertainty = round(max(25.0, min(others)), 1) if others else 250.0
     return {"name": (location or {}).get("name") or name,
@@ -1629,18 +1648,20 @@ def validate_final(claim, evidence, hypotheses, reverse_geocoder=None,
     if verdict == "CONFIRMED":
         active, _retracted = _confirmations(evidence)
         disagreement = _conflict(active)
-        record, mismatch = _confirming_record(active, location)
+        record, mismatch = _confirming_record(_sure(active), location)
         if disagreement:
             # the LEAD point is the record the claim named, if any; it is not confirmed
-            prefer, record, mismatch = record, None, disagreement
+            named = _sure(active) if _coords(location) is None else active
+            prefer, record, mismatch = _confirming_record(named, location)[0], None, disagreement
         if record is None:
             verdict = "LEAD"
             missing = "; ".join([mismatch or NO_CHECK] + _lead_gaps(evidence, location))
             if mismatch and not disagreement:
                 # the claim did not match the confirmation: report the record's place
                 point = _coords(location)
-                prefer = (min(_ranked(active), key=lambda item: _km(_coords(item), point))
-                          if point else _ranked(active)[0])
+                sure = _ranked(_sure(active))
+                prefer = (min(sure, key=lambda item: _km(_coords(item), point))
+                          if point else sure[0])
                 location = {"name": _answer_name(prefer, active) or location.get("name")}
         else:
             # without claimed coordinates the claim only picked the record: report its place
@@ -1683,8 +1704,8 @@ def budget_final(evidence, hypotheses, region=None):
     """
     active, _retracted = _confirmations(evidence)
     disagreement = _conflict(active)
-    if active and not disagreement:
-        record = _ranked(active)[0]  # agreeing records: the same pick in any ledger order
+    if _sure(active) and not disagreement:
+        record = _ranked(_sure(active))[0]  # agreeing records: one pick in any ledger order
         return {"verdict": "CONFIRMED",
                 "location": {"name": _answer_name(record, active), "lat": record["lat"],
                              "lon": record["lon"]},
@@ -1773,7 +1794,7 @@ def _prompt(state, registry, max_steps, views=None):
                          f"{item.get('evidence')}")
     if state["evidence"]:
         lines.append("EVIDENCE LEDGER (tool records; only verify_pair, solver_found and "
-                     "terrain_confirmed confirm):")
+                     "terrain_confirmed confirm, unless the line says a lead):")
         for record in state["evidence"]:
             lines.append(f"- [{record['kind']}] {record.get('place') or '?'} "
                          f"{record.get('lat')},{record.get('lon')}: {record.get('detail')}")
