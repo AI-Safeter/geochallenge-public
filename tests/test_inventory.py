@@ -563,6 +563,13 @@ class TestNamedPlace(unittest.TestCase):
         for command in ("geocode-name Lindau --limit 10", "geocode-name --limit=5 Lindau"):
             self.assertIsNotNone(inv.named_place(command, LINDAU_HITS, READ, TABLE)[0])
 
+    def test_a_geocoder_that_did_not_answer_cannot_hide_a_namesake(self):
+        # Nominatim refused; Wikidata knows one place per name, and it became the lead
+        lone = {"warning": "no answer from Nominatim", "hits": [LINDAU_HITS["hits"][1]]}
+        record, why = inv.named_place("geocode-name Lindau", lone, READ, TABLE)
+        self.assertIsNone(record)
+        self.assertIn("no answer from Nominatim", why)
+
     def test_an_equally_prominent_namesake_far_away_is_ambiguous(self):
         hits = {"hits": [dict(LINDAU_HITS["hits"][0]),
                          dict(LINDAU_HITS["hits"][1], importance=0.5)]}

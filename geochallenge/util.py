@@ -171,9 +171,21 @@ def _rate_limit(url, min_interval=1.0):
         time.sleep(slot - now)
 
 
+def _rest(host, seconds):
+    """No request to ``host`` starts for ``seconds``: its Retry-After is for every caller."""
+    with _rate_lock:
+        _next_slot[host] = max(_next_slot.get(host, 0.0), time.time() + seconds)
+
+
 # longest wait one 429/503 Retry-After may ask for: a server asking for an hour must not
 # stall a run (or the agent's final check) for five hours over five tries
 RETRY_AFTER_MAX = 60.0
+# a host that blocks this address (509: OpenStreetMap's limit; 6xx: a CDN's own codes) is
+# asked nothing more by this process for this long. On 2026-12-22 Nominatim answered 629,
+# Retry-After 0, to everything: each of a page's names waited 31 s for five more refusals
+BLOCKED_PAUSE_S = 300.0
+_blocked_until = {}  # host -> (time, the refusal)
+unanswered = []  # services whose failed lookups were read as "nothing found" (no_answer)
 # transient transport failures: urllib wraps only errors raised while sending in URLError;
 # a connection dropped while reading the reply arrives raw (RemoteDisconnected,
 # ConnectionResetError, IncompleteRead)
@@ -184,8 +196,12 @@ TRANSIENT_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError,
 def polite_get(url, params=None, timeout=40, tries=5, min_interval=1.0, headers=None):
     """GET with a per-host delay and explicit 429 back-off; returns bytes."""
     target = with_params(url, **params) if params else url
+    host = urllib.parse.urlparse(target).netloc
     last = None
     for attempt in range(tries):
+        until, why = _blocked_until.get(host, (0.0, ""))
+        if time.time() < until:
+            raise RuntimeError(f"{host} blocks this address for now ({why}): not asked")
         _rate_limit(target, min_interval)
         request = urllib.request.Request(
             target, headers={"User-Agent": USER_AGENT, **(headers or {})})
@@ -194,14 +210,17 @@ def polite_get(url, params=None, timeout=40, tries=5, min_interval=1.0, headers=
                 return response.read()
         except urllib.error.HTTPError as exc:
             last = exc
+            if exc.code == 509 or exc.code >= 600:
+                _blocked_until[host] = (time.time() + BLOCKED_PAUSE_S, f"HTTP {exc.code}")
+                continue
             if exc.code in (429, 503):
                 retry_after = exc.headers.get("Retry-After")
                 try:
                     delay = float(retry_after)
                 except (TypeError, ValueError):
                     delay = min_interval * (2 ** (attempt + 1))
-                time.sleep(min(max(delay, min_interval * (2 ** attempt)), RETRY_AFTER_MAX))
-                continue
+                _rest(host, min(max(delay, min_interval * (2 ** attempt)), RETRY_AFTER_MAX))
+                continue  # the next request waits, this one's caller not after the last try
             if exc.code >= 500:
                 time.sleep(min_interval * (2 ** attempt))
                 continue
@@ -210,6 +229,12 @@ def polite_get(url, params=None, timeout=40, tries=5, min_interval=1.0, headers=
             last = exc
             time.sleep(min_interval * (2 ** attempt))
     raise RuntimeError(f"request failed after {tries} tries: {target} ({last})")
+
+
+def no_answer(service):
+    """[] for a lookup that failed, noted: cli.call warns that the result is not complete."""
+    unanswered.append(service)
+    return []
 
 
 def polite_json(url, params=None, **kw):

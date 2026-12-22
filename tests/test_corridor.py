@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 from geochallenge import corridor as cor
@@ -380,7 +381,8 @@ class TestOcrTownsAndBudget(unittest.TestCase):
         self.assertGreater(result["unlisted_sites"], 0)
         self.assertNotEqual(result["verdict"], "FOUND")
 
-    def _run_with_listing(self, near, verify=None, budget_s=10_000):
+    def _run_with_listing(self, near, verify=None, budget_s=10_000,
+                          download=lambda url, path: path):
         """corridor over 3 halts; halt 0 matches (2 passes), the others are noise."""
         sites = [_site(k, f"Halt {k}", 49.4 + k / 100, 14.3) for k in range(3)]
 
@@ -394,7 +396,7 @@ class TestOcrTownsAndBudget(unittest.TestCase):
                            return_value={"elements": sites}), \
                 mock.patch.object(cor, "commons_near", side_effect=near), \
                 mock.patch.object(cor, "wikidata_categories", return_value={}), \
-                mock.patch.object(cor, "_download", side_effect=lambda url, path: path), \
+                mock.patch.object(cor, "_download", side_effect=download), \
                 mock.patch("geochallenge.clues.deepmatch.MatchSession", FakeSession), \
                 mock.patch("geochallenge.clues.verify.verify_pair",
                            side_effect=verify or default_verify):
@@ -419,6 +421,49 @@ class TestOcrTownsAndBudget(unittest.TestCase):
         self.assertEqual(result["unlisted_sites"], 1)
         self.assertEqual(result["verdict"], "LEAD")  # a rival was never scored
         self.assertTrue(result["partial"])
+
+    def test_a_halt_none_of_whose_photos_came_is_unchecked(self):
+        # the photo host refused the rest after the first halts: FOUND, and CONFIRMED, with
+        # look-alike halts nobody had compared
+        def halt(url):
+            return round((float(url.rsplit("/", 1)[1].split("_")[0]) - 49.4) * 100)
+
+        def refused(url, path):
+            if halt(url) == 2:
+                raise RuntimeError("HTTP 429 after 5 tries")
+            return path
+        result = self._run_with_listing(self._photos, download=refused)
+        self.assertEqual((result["verdict"], result.get("unlisted_sites"),
+                          result.get("partial")), ("LEAD", 1, True))
+
+        def one_dead_link(url, path):
+            if halt(url) == 2 and url.endswith("_0.jpg"):
+                raise RuntimeError("HTTP 404")
+            return path
+        result = self._run_with_listing(self._photos, download=one_dead_link)
+        self.assertEqual(result["verdict"], "FOUND")  # two of its photos were compared
+
+        # photos that no longer exist say as much as a halt without any: a rerun would
+        # meet the same dead links. A refusal (403) says nothing
+        for code, verdict in ((404, "FOUND"), (410, "FOUND"), (403, "LEAD")):
+            def gone(url, path):
+                if halt(url) == 2:
+                    raise urllib.error.HTTPError(url, code, "", {}, None)
+                return path
+            result = self._run_with_listing(self._photos, download=gone)
+            self.assertEqual(result["verdict"], verdict, code)
+
+    def test_a_halt_is_counted_once(self):
+        # half its listing failed and then its photos: "6 sites were never checked" of 3
+        gather = cor._gather
+
+        def half_listed(*args, errors=None, **kwargs):
+            errors.append("category: HTTP 429")
+            return gather(*args, errors=errors, **kwargs)
+        with mock.patch.object(cor, "_gather", half_listed):
+            result = self._run_with_listing(self._photos, download=mock.Mock(
+                side_effect=RuntimeError("HTTP 429 after 5 tries")))
+        self.assertEqual((result["sites_found"], result["unlisted_sites"]), (3, 3))
 
     def test_api_error_reply_raises(self):
         with mock.patch.object(cor, "_cached_json",

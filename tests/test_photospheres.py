@@ -45,6 +45,11 @@ def sphere(name, lat, views=1):
 
 
 class TestFind(unittest.TestCase):
+    def setUp(self):  # it rests 0.2 s after every fifth lookup
+        rest = mock.patch.object(photospheres.time, "sleep")
+        rest.start()
+        self.addCleanup(rest.stop)
+
     def test_a_failed_search_is_counted_and_never_cached(self):
         folder = tempfile.mkdtemp()
         with mock.patch.object(photospheres, "cache_dir", lambda *parts: folder):
@@ -76,6 +81,19 @@ class TestFind(unittest.TestCase):
                 mock.patch.object(photospheres, "_post", side_effect=world(spheres)):
             rows, failed = photospheres.find(1.0, 2.0, radius_m=150, spacing_m=150)
         self.assertEqual(([row["id"] for row in rows], failed), (["street", "roof", "east"], 0))
+
+    def test_a_sphere_recorded_far_from_its_lookup_is_left_out(self):
+        # 7 of 978 saved spheres were recorded 0.7 to 29 km from where a 120 m lookup found
+        # them, and a pass is filed at the recorded position
+        replies = [reply_at("beside", 1.001, 2.0), reply_at("elsewhere", 1.009, 2.0)]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(photospheres, "cache_dir", return_value=tmp), \
+                mock.patch.object(photospheres.time, "sleep"), \
+                mock.patch.object(photospheres, "_post", side_effect=(replies * 100)):
+            for _again in ("asked", "from the saved search"):
+                spheres, failed = photospheres.find(1.0, 2.0, radius_m=200)
+                self.assertEqual(([row["id"] for row in spheres], failed), (["beside"], 0))
+            self.assertIsNotNone(photospheres.cached_pano("elsewhere"))  # still known by id
 
     def test_scattered_failures_are_counted_and_the_scan_goes_on(self):
         folder = tempfile.mkdtemp()
@@ -120,6 +138,30 @@ class TestFind(unittest.TestCase):
                  for n in range(5)]
         ids = [row["id"] for row in photospheres.nearest(outer + inner, 1.0, 2.0)]
         self.assertEqual(ids, [f"in{n}" for n in range(35)] + [f"out{n}" for n in range(5)])
+
+    def test_one_side_alone_fills_every_slot(self):
+        per_m = 1 / 111320
+        for name, start in (("inner", 1), ("outer", 120)):
+            rows = [{"id": n, "lat": 1.0 + (start + n * 2) * per_m, "lon": 2.0}
+                    for n in range(45)]
+            ids = [row["id"] for row in photospheres.nearest(rows, 1.0, 2.0)]
+            self.assertEqual(ids, list(range(photospheres.SPHERES_MAX)), name)
+
+    def test_a_search_with_another_inner_ring_is_not_answered_from_the_old_one(self):
+        folder = tempfile.mkdtemp()
+        with mock.patch.object(photospheres, "cache_dir", lambda *parts: folder), \
+                mock.patch.object(photospheres, "_post", return_value=REPLY) as post:
+            photospheres.find(1.0, 2.0, radius_m=150)
+            sent = post.call_count
+            photospheres.find(1.0, 2.0, radius_m=150)
+            self.assertEqual(post.call_count, sent)  # the same search: from the file
+            with mock.patch.object(photospheres, "INNER_RADIUS_M", 50.0):
+                photospheres.find(1.0, 2.0, radius_m=150)
+            again = post.call_count
+            self.assertGreater(again, sent)
+            with mock.patch.object(photospheres, "INNER_SPACING_M", 50.0):
+                photospheres.find(1.0, 2.0, radius_m=150)
+            self.assertGreater(post.call_count, again)
 
     def test_a_partial_search_still_lists_its_spheres_for_verify(self):
         folder = tempfile.mkdtemp()
@@ -247,7 +289,7 @@ class TestCommand(unittest.TestCase):
         self.assertNotIn('"views"', json.dumps(result))
         errors = " ".join(result["errors"])
         self.assertIn("2 sphere lookups got no answer", result["table"].splitlines()[0])
-        self.assertIn("38 checked, out to 434 m", result["table"].splitlines()[0])
+        self.assertIn("found, 38 checked, out to 434 m", result["table"].splitlines()[0])
         self.assertIn("P1", errors)
         self.assertIn("P2", errors)
         self.assertFalse(os.path.exists(f"{self.out}/P2.jpg"))  # a broken file is not reused
@@ -260,7 +302,7 @@ class TestCommand(unittest.TestCase):
                     for n in range(30)])
         result, seen, _find = self.run_command("q.jpg", panos=panos)
         self.assertEqual(len(seen["ids"]), photospheres.SPHERES_MAX)
-        self.assertIn("40 checked, out to 310 m", result["table"].splitlines()[0])
+        self.assertIn("found, 40 checked, out to 310 m", result["table"].splitlines()[0])
 
     def test_a_missing_photo_is_an_error_before_any_search(self):
         from geochallenge import cli

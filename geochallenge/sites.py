@@ -290,15 +290,16 @@ class GeocodeCache:
 def geocode(query, cache=None, limit=3):
     """Nominatim search for a place phrase; [] when nothing is found."""
     cache = cache or GeocodeCache()
-    cached = cache.get(query)
+    key = f"{query}|{limit}"  # a list cut at 1 hides the namesakes from a later question
+    cached = cache.get(key)
     if cached is not None:
         return cached
     try:
         data = nominatim.search(query, limit=limit)
     except (RuntimeError, OSError, ValueError):
-        return []  # network failure (429 burst, timeout): not cached, a later call retries
+        return util.no_answer("Nominatim")  # not cached: a later call asks again
     if not isinstance(data, list):
-        return []  # an error object, not an answer: not cached either
+        return util.no_answer("Nominatim")  # an error object: not cached either
     hits = []
     for row in data:
         try:
@@ -309,7 +310,7 @@ def geocode(query, cache=None, limit=3):
                      "label": row.get("display_name"), "source": "nominatim",
                      "type": row.get("type"), "class": row.get("class"),
                      "importance": row.get("importance")})
-    cache.put(query, hits)
+    cache.put(key, hits)
     return hits
 
 
@@ -352,14 +353,14 @@ def wikidata_coords(name, cache=None):
             "action": "wbsearchentities", "search": name, "language": "en", "format": "json",
             "limit": 3})
         if "error" in search:  # API errors (rate limit) arrive as JSON: not an answer
-            return []
+            return util.no_answer("Wikidata")
         ids = [row["id"] for row in search.get("search", []) if row.get("id")]
         if ids:
             entities = util.polite_json(commons.WIKIDATA_API, {
                 "action": "wbgetentities", "ids": "|".join(ids), "props": "claims|labels",
                 "format": "json"})
             if "error" in entities:
-                return []
+                return util.no_answer("Wikidata")
             for qid in ids:
                 entity = (entities.get("entities") or {}).get(qid) or {}
                 claim = ((entity.get("claims") or {}).get("P625") or [{}])[0]
@@ -372,7 +373,7 @@ def wikidata_coords(name, cache=None):
                                  "label": label or name, "source": "wikidata"})
                     break
     except (RuntimeError, OSError, ValueError):
-        return []  # network failure: not cached, a later call retries
+        return util.no_answer("Wikidata")  # not cached: a later call asks again
     cache.put(key, hits)
     return hits
 
@@ -395,14 +396,14 @@ def commons_coords(url_or_title, cache=None):
         data = commons.query({"action": "query", "format": "json", "titles": title,
                               "prop": "coordinates"})
         if "error" in data:  # API errors (rate limit) arrive as JSON: not an answer
-            return []
+            return util.no_answer("Wikimedia Commons")
         for page in commons.pages(data).values():
             for coords in page.get("coordinates") or []:
                 hits.append({"query": title, "lat": float(coords["lat"]),
                              "lon": float(coords["lon"]), "label": title,
                              "source": "commons"})
     except (RuntimeError, OSError, ValueError):
-        return []  # network failure: not cached, a later call retries
+        return util.no_answer("Wikimedia Commons")  # not cached: a later call asks again
     cache.put("commons:" + title, hits)
     return hits
 
@@ -541,7 +542,7 @@ def rank_sites(image, sites, backend="auto", match=None):
     return ranked, {"rows": len(rows), "matched_images": len(rows)}
 
 
-def verify_sites(query, sites, max_refs=3, rival_refs=1, rivals=3, session=None):
+def verify_sites(query, sites, max_refs=3, rival_refs=1, rivals=3, session=None, unplaced=0):
     """verify_pair the winning site's references and a few rivals'.
 
     A site is confirmed only when verify_pair is true for >= 2 of its
@@ -550,8 +551,9 @@ def verify_sites(query, sites, max_refs=3, rival_refs=1, rivals=3, session=None)
     Commons photo fetch that failed, or no reference photo at all) is not a
     rival at noise level: it is
     listed in the winner's ``rival_errors`` and the winner stays unverified,
-    as a corridor matcher error makes a FOUND partial. One MatchSession is
-    reused for every pair.
+    as a corridor matcher error makes a FOUND partial. So do ``unplaced`` place
+    lookups that got no answer: the true place may be the one not in the table.
+    One MatchSession is reused for every pair.
     """
     from .clues.verify import verify_failed, verify_pair
     from .clues.vmatch import FRAC50_NEGATIVE_MAX
@@ -592,6 +594,8 @@ def verify_sites(query, sites, max_refs=3, rival_refs=1, rivals=3, session=None)
                          f"({str((check.get('reasons') or ['?'])[0])[:80]})"
                          for site in sites[1:1 + rivals] for check in site.get("verify") or []
                          if check.get("matcher_error")]
+        if unplaced:
+            rival_errors.append(f"{unplaced} place lookups got no answer: a site may be missing")
         winner["rival_frac50_max"] = round(rival_max, 5)
         if rival_errors:
             winner["rival_errors"] = rival_errors
@@ -682,7 +686,9 @@ def sites(image, out=None, page=None, ris_json=None, max_sites=6, per_site=8,
     ``geochal ris``). Without either, a page already saved under
     ``OUT/ris/page.html`` is reused, and only then is the image uploaded.
     """
-    out = out or os.path.join(CACHE_ROOT, "sites", _slug(os.path.basename(image)))
+    # the photo's own folder: another photo of the same file name must not find its page there
+    out = out or os.path.join(CACHE_ROOT, "sites", f"{_slug(os.path.basename(image))}_"
+                                                   f"{util.file_digest(image)[:8]}")
     os.makedirs(out, exist_ok=True)
     if page is None and ris_json:
         with open(ris_json) as handle:
@@ -723,11 +729,13 @@ def sites(image, out=None, page=None, ris_json=None, max_sites=6, per_site=8,
         batch.sort(key=lambda entry: -support_score({"name": entry["query"],
                                                      "names": []}, rows))
     cache = GeocodeCache()
+    answered = len(util.unanswered)
     hits, geocoded = _geocode_queries(queries, max_geocodes, cache, geocoder)
     extra_hits, extra_geocoded = _geocode_queries(
         extra, extra_geocodes + max(0, max_geocodes - geocoded), cache, geocoder)
     hits += extra_hits
     geocoded += extra_geocoded
+    unplaced = len(util.unanswered) - answered
     merged = merge_sites(hits)
     chosen = rank_candidates(merged, rows, limit=max_sites)
     fetch = photo_fetcher or site_photos
@@ -740,7 +748,7 @@ def sites(image, out=None, page=None, ris_json=None, max_sites=6, per_site=8,
     ranked, match_info = rank_sites(image, chosen, backend=backend, match=match)
     if verify and ranked:
         try:
-            verify_sites(image, ranked, max_refs=verify_refs)
+            verify_sites(image, ranked, max_refs=verify_refs, unplaced=unplaced)
         except Exception as exc:  # verification is best-effort
             ranked[0]["verify_error"] = f"{type(exc).__name__}: {exc}"[:200]
     table = format_table(ranked)

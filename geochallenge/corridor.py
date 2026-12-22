@@ -162,23 +162,25 @@ def resolve_name(clue, countries=None, limit=5, cities=None, photon=True):
     hits = _match(clue, countries, offline)
     if hits:
         return hits[:limit]
-    towns = []
+    towns, unread = [], False
     if cities is None and countries:
         for code in list(countries)[:3]:
             try:
                 towns += country_towns(code)
             except Exception:  # Overpass down: keep the offline answer (none)
-                continue
+                unread = True
         hits = _match(clue, countries, towns)
         if hits:
             return hits[:limit]
     # OCR slips one letter ("Hfsov" for Hafsov): one edit away, flagged, scored lower
     hits = _match(clue, countries, offline + towns, fuzzy=True)
-    if hits or cities is not None or not countries or not photon:
-        return hits[:limit]
-    # nothing anywhere: villages, halts and worse slips ("Chrupamik") from Photon, ranked
-    # after every match above (it only runs when they all found nothing) and flagged
-    return _photon_match(clue, countries, offline)[:limit]
+    if not hits and cities is None and countries and photon:
+        # nothing anywhere: villages, halts and worse slips ("Chrupamik") from Photon, ranked
+        # after every match above (it only runs when they all found nothing) and flagged
+        hits = _photon_match(clue, countries, offline)
+    if unread and not hits:
+        return util.no_answer("Overpass")  # no unknown town: its country's were not read
+    return hits[:limit]
 
 
 PHOTON_KINDS = {("place", value) for value in ("city", "town", "village", "hamlet",
@@ -623,14 +625,20 @@ def corridor(image, clue=None, kinds=("railway=halt", "railway=station"), countr
         try:
             _download(item["url"], item["path"])
             return True
-        except Exception:
+        except Exception as exc:
             item["failed"] = True  # dropped below, in this thread: no concurrent list rewrites
+            item["gone"] = getattr(exc, "code", None) in (404, 410)
             return False
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         downloaded = sum(pool.map(fetch, jobs))
-    cut = sum(1 for site in sites if any(ref.get("skipped") for ref in site["refs"]))
+    for site in sites:  # a photo that no longer exists: as if it was never listed
+        site["refs"] = [ref for ref in site["refs"] if not ref.get("gone")]
+    # none of a site's photos came: nobody compared it, and a look-alike there stays unseen
+    cut = sum(1 for site, whole in zip(sites, listed) if whole and (
+        any(ref.get("skipped") for ref in site["refs"])
+        or site["refs"] and all(ref.get("failed") for ref in site["refs"])))
     if cut:
-        say(f"[corridor] time budget: downloads stopped, {cut} sites incomplete")
+        say(f"[corridor] {cut} sites incomplete (time budget or failed downloads)")
         unlisted += cut
     for site in sites:
         site["refs"] = [ref for ref in site["refs"] if not ref.get("failed")]

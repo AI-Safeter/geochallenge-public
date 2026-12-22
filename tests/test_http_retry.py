@@ -63,14 +63,83 @@ class TestPoliteGet(unittest.TestCase):
             self._get(*[http.client.RemoteDisconnected("closed")] * 5)
         self.assertTrue(issubclass(http.client.RemoteDisconnected, util.TRANSIENT_ERRORS))
 
-    def test_a_huge_retry_after_is_capped(self):
+    def test_a_busy_host_s_wait_is_capped_and_kept_by_the_next_request(self):
+        # the wait also followed the last try: one refused lookup held up its command for
+        # 60 s more, five tries for 300 s, and only then said that it had failed
         from geochallenge import util
         busy = urllib.error.HTTPError("https://example.org/api", 429, "Too Many Requests",
                                       {"Retry-After": "3600"}, None)
-        body, _, slept = self._get(busy, busy, _Reply(b"ok"))
-        self.assertEqual(body, b"ok")
-        self.assertEqual(len(slept), 2)
-        self.assertTrue(all(delay <= util.RETRY_AFTER_MAX for delay in slept), slept)
+        clock = [1000.0]
+        fake, calls = _urlopen(busy, busy, _Reply(b"ok"), _Reply(b"other"))
+        with mock.patch.object(util.urllib.request, "urlopen", fake), \
+                mock.patch.dict(util._next_slot, clear=True), \
+                mock.patch.object(util.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(util.time, "sleep", side_effect=lambda seconds:
+                                  clock.__setitem__(0, clock[0] + seconds)):
+            with self.assertRaises(RuntimeError):
+                util.polite_get("https://example.org/api", tries=2)
+            self.assertEqual(clock[0], 1000.0 + util.RETRY_AFTER_MAX)  # one wait, not two
+            util._rest("example.org", 1)  # another thread's shorter wait does not cut it
+            self.assertEqual(util.polite_get("https://example.org/b"), b"ok")
+            self.assertEqual(clock[0], 1000.0 + 2 * util.RETRY_AFTER_MAX)
+            self.assertEqual(util.polite_get("https://example.net/c"), b"other")
+            self.assertEqual(clock[0], 1000.0 + 2 * util.RETRY_AFTER_MAX)  # another host
+        self.assertEqual(len(calls), 4)
+
+    def test_a_host_that_blocks_us_is_left_alone_for_a_while(self):
+        # 2026-12-22: Nominatim answered 629 to everything, and each of a page's names
+        # waited 31 s for five more refusals
+        from geochallenge import util
+        for code in (509, 629):
+            blocked = urllib.error.HTTPError("https://example.org/api", code, "",
+                                             {"Retry-After": "0"}, None)
+            with mock.patch.dict(util._blocked_until, clear=True):
+                with self.assertRaisesRegex(RuntimeError, f"example.org .*HTTP {code}"):
+                    self._get(blocked)  # one request: a second would find no reply here
+                with self.assertRaisesRegex(RuntimeError, "example.org"):
+                    self._get()  # and then none at all
+                until, why = util._blocked_until["example.org"]
+                util._blocked_until["example.org"] = (until - util.BLOCKED_PAUSE_S, why)
+                self.assertEqual(self._get(_Reply(b"ok"))[0], b"ok")
+                util._blocked_until["example.org"] = (float("inf"), why)
+                with mock.patch.object(util.urllib.request, "urlopen",
+                                       return_value=_Reply(b"ok")):  # another host is asked
+                    self.assertEqual(util.polite_get("https://example.net/a", min_interval=0),
+                                     b"ok")
+
+    def test_a_command_says_which_service_did_not_answer(self):
+        # `geocode-name` answered "0 hits" for every place while Nominatim refused them all
+        import contextlib
+        import io
+        from geochallenge import cli, util
+        from geochallenge.agent.loop import Executor
+        for code in (629, 403):
+            refused = urllib.error.HTTPError("https://example.org/search", code, "", {}, None)
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.dict(util._blocked_until, clear=True), \
+                    mock.patch.object(util.time, "sleep"), \
+                    mock.patch.object(util.urllib.request, "urlopen", side_effect=refused), \
+                    mock.patch("geochallenge.sites.CACHE_ROOT", tmp):
+                answers = [Executor().run(["geocode-name", name])
+                           for name in ("Kelmora", "Fortville")]
+                with contextlib.redirect_stdout(io.StringIO()) as printed:
+                    cli.main(["--json", "geocode-name", "Glenmoor"])
+                answers.append(json.loads(printed.getvalue()))
+                args = cli.build_parser().parse_args(["geocode-name", "Glenmoor"])
+                args.func = lambda _args: (util.no_answer("Photon") or {}, "a table")
+                _obj, text = cli.call(args)
+                self.assertRegex(text, r"\Awarning: no answer from Photon.*\na table\Z")
+                quiet = Executor().run(["clues-to-countries", "--fact", "phone=+62"])
+            for answer in answers:
+                self.assertEqual((answer["count"], list(answer)[0]), (0, "warning"))
+                self.assertIn("no answer from Nominatim, Photon, Wikidata", answer["warning"])
+            self.assertNotIn("warning", str(quiet))  # it asked nobody
+
+    def test_a_busy_host_is_asked_again(self):
+        busy = urllib.error.HTTPError("https://example.org/api", 503, "Busy", {}, None)
+        with self.assertRaises(RuntimeError):
+            self._get(*[busy] * 5)
+        self.assertEqual(self._get(busy, _Reply(b"ok"))[0], b"ok")
 
     def test_a_client_error_is_not_retried(self):
         missing = urllib.error.HTTPError("https://example.org/api", 404, "Not Found", {}, None)

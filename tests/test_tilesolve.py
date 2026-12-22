@@ -209,6 +209,7 @@ class TestStageCCount(unittest.TestCase):
                     "path": f"v{i}.jpg"} for i in range(4)]
         log = []
         with mock.patch.object(tilesolve, "fetch_views", lambda tasks, cache: fetched), \
+                mock.patch.object(tilesolve, "older_near", lambda cluster: []), \
                 mock.patch.object(tilesolve, "roma_frac50",
                                   lambda session, paths, **kw: {"v0.jpg": 0.01, "v1.jpg": 0.0}):
             tilesolve.stage_c([cluster], [{"panoid": "p0", "lat": 0.0, "lon": 0.0}], None,

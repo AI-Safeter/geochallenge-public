@@ -1296,7 +1296,7 @@ def cmd_photospheres(args):
     checked = photospheres.check(image, rows)
     passed = len(checked["leads"])
     reach = max((photospheres.metres(row, args.lat, args.lon) for row in rows), default=0)
-    lines = [f"photospheres: {len(panos)} within {radius:g} m, {len(rows)} checked, out to "
+    lines = [f"photospheres: {len(panos)} found, {len(rows)} checked, out to "
              f"{reach:.0f} m, {passed} "
              "passed verify_pair (a pass is a LEAD at that sphere: one photo, rivals unscored)"
              + (f"; {missing}" if missing else "")]
@@ -1983,6 +1983,21 @@ def upright_args(args):
     return args
 
 
+def call(args):
+    """(result, text) of a parsed command, with a warning when a place lookup got no answer
+    (util.no_answer): `geocode-name` then said "0 hits", as if the place did not exist."""
+    from . import util
+    before = len(util.unanswered)
+    obj, text = args.func(args)
+    services = ", ".join(sorted(set(util.unanswered[before:])))
+    if services and isinstance(obj, dict):
+        warning = (f"no answer from {services}: a place not found here may exist, and others "
+                   "of the same name may be missing")
+        obj = {"warning": warning, **obj}
+        text = text and f"warning: {warning}\n{text}"
+    return obj, text
+
+
 def main(argv=None):
     from . import util
     parser = build_parser()
@@ -1990,7 +2005,7 @@ def main(argv=None):
     util.PRETTY = bool(getattr(args, "pretty", False))
     upright_args(args)
     try:
-        obj, text = args.func(args)
+        obj, text = call(args)
     except Exception as exc:  # cli boundary: report, don't traceback
         emit({"error": str(exc)}, as_json=True)
         return 1

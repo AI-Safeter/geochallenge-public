@@ -94,9 +94,9 @@ def search(text, lat=None, lon=None, limit=5, cache=None):
         data = util.polite_json(API + "?" + urllib.parse.urlencode(params),
                                 timeout=20, tries=2)
     except Exception:  # network, HTTP 4xx/5xx, bad JSON: not an answer, not cached
-        return []
+        return util.no_answer("Photon")
     if not isinstance(data, dict) or "features" not in data:
-        return []  # an error object is not an answer either
+        return util.no_answer("Photon")  # an error object is not an answer either
     try:
         hits = _hits(text, data)
     except (AttributeError, TypeError, KeyError, ValueError):  # malformed GeoJSON

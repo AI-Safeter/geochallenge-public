@@ -377,6 +377,18 @@ class TestCountryTowns(unittest.TestCase):
         self.assertEqual(sent.call_count, 2)                        # CZ once, SK once
         self.assertEqual(hits[0]["country"], "SK")
 
+    def test_a_town_not_found_while_overpass_is_down_is_no_unknown_town(self):
+        # "no town name matches the sign text", with no word that the towns were not read
+        from geochallenge import util
+        with mock.patch.object(overpass, "query", side_effect=RuntimeError("down")), \
+                mock.patch.object(util, "unanswered", []) as told, \
+                mock.patch.object(cor, "_cities", return_value=CITIES):
+            self.assertEqual(cor.resolve_name("Fortville", countries=["CZ"], photon=False), [])
+            self.assertEqual(told, ["Overpass"])
+            with mock.patch.object(cor, "_photon_match", return_value=[{"name": "Fortville"}]):
+                self.assertTrue(cor.resolve_name("Fortville", countries=["CZ"]))
+            self.assertEqual(told, ["Overpass"])  # this one was found without it
+
 
 if __name__ == "__main__":
     unittest.main()

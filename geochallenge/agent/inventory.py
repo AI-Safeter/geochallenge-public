@@ -467,6 +467,8 @@ def named_place(command, result, read, countries):
         return None, (f"geocode-name --limit {limit}: too few hits to rule out a same-named "
                       f"place; run it without --limit (default {HITS_MIN})")
     data = unwrap(result)
+    if isinstance(data, dict) and data.get("warning"):  # its namesakes were never listed
+        return None, f"'{name}' was read in the photo, but {data['warning']}"
     hits = [hit for hit in (data.get("hits") if isinstance(data, dict) else None) or []
             if isinstance(hit, dict)]
     words = set(_words(name))

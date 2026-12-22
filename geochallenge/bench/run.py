@@ -169,9 +169,9 @@ def file_sha256(path):
 def query_name(image):
     """The query's file name in a run folder: named by content, never ``query.jpg``.
 
-    ``sites IMAGE`` without --out defaults to ``.cache/sites/<file name>`` under the
-    checkout (not the run's cache) and reuses a Yandex page saved there, so one name for
-    every query would hand the first image's page to every later one, across runs too.
+    ``sites IMAGE`` without --out kept its Yandex page under the file name alone until
+    2026-12-22, and one name for every query handed the first image's page to every later
+    one, across runs too.
     """
     return f"query_{file_sha256(image)[:16]}.jpg"
 

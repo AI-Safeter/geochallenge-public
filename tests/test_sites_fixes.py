@@ -100,22 +100,33 @@ class TestGeocodeFailuresNotCached(unittest.TestCase):
     def test_nominatim_failure_is_retried_later(self):
         with mock.patch.object(util, "polite_json", side_effect=RuntimeError("429")):
             self.assertEqual(sites_mod.geocode("Testfield Tower", cache=self.cache), [])
-        self.assertIsNone(self.cache.get("Testfield Tower"))
+        self.assertEqual(self.cache.data, {})
         answer = [{"lat": "53.2", "lon": "-7.9", "display_name": "Testfield Tower"}]
-        with mock.patch.object(util, "polite_json", return_value=answer):
-            hits = sites_mod.geocode("Testfield Tower", cache=self.cache)
-        self.assertEqual(hits[0]["lat"], 53.2)
-        self.assertEqual(len(self.cache.get("Testfield Tower")), 1)
+        with mock.patch.object(util, "polite_json", return_value=answer) as asked:
+            for _ in range(2):
+                hits = sites_mod.geocode("Testfield Tower", cache=self.cache)
+        self.assertEqual((hits[0]["lat"], asked.call_count), (53.2, 1))
 
     def test_real_empty_answer_is_cached(self):
-        with mock.patch.object(util, "polite_json", return_value=[]):
-            self.assertEqual(sites_mod.geocode("Nowhere", cache=self.cache), [])
-        self.assertEqual(self.cache.get("Nowhere"), [])
+        with mock.patch.object(util, "polite_json", return_value=[]) as asked:
+            for _ in range(2):
+                self.assertEqual(sites_mod.geocode("Nowhere", cache=self.cache), [])
+        self.assertEqual(asked.call_count, 1)
 
     def test_nominatim_error_object_is_not_cached(self):
         with mock.patch.object(util, "polite_json", return_value={"error": "blocked"}):
             self.assertEqual(sites_mod.geocode("Testfield", cache=self.cache), [])
-        self.assertIsNone(self.cache.get("Testfield"))
+        self.assertEqual(self.cache.data, {})
+
+    def test_a_short_list_does_not_answer_a_longer_question(self):
+        # `geocode-name X --limit 1` was told to run again without --limit, got the one saved
+        # hit back, and its namesake 450 km away stayed hidden
+        towns = [{"lat": str(lat), "lon": "9.7", "display_name": "Kelmora"} for lat in (47, 51)]
+        with mock.patch.object(util, "polite_json", side_effect=lambda _url, params:
+                               towns[:params["limit"]]):
+            counts = [sites_mod.geocode_name("Kelmora", cache=self.cache, limit=limit)["count"]
+                      for limit in (1, 5)]
+        self.assertEqual(counts, [1, 2])
 
     def test_wikidata_and_commons_failures_are_not_cached(self):
         for reply in (RuntimeError("timeout"), {"error": {"code": "ratelimited"}}):
@@ -133,6 +144,78 @@ class TestGeocodeFailuresNotCached(unittest.TestCase):
         answer = [{"lat": "53.2", "lon": "-7.9", "display_name": "Testfield"}]
         with mock.patch.object(util, "polite_json", return_value=answer):
             self.assertEqual(sites_mod.geocode_name("Testfield", cache=self.cache)["count"], 1)
+
+
+class TestUnplacedRivals(unittest.TestCase):
+    PAGE = [{"title": name, "url": f"https://example.org/{n}"} for n, name in
+            enumerate(["Alwin Viaduct in Kelmora", "Zubrin Viaduct in Fortville"] * 3)]
+
+    def run_sites(self, refuse):
+        """sites() on a page that names two look-alike bridges; every photo passes. Nominatim
+        knows both but refuses to look up a name with ``refuse`` in it; Wikidata is empty."""
+        def ask(_url, params, **_kwargs):
+            if "q" not in params:
+                return {"search": []}
+            if refuse and refuse in params["q"]:
+                raise RuntimeError("HTTP 629")
+            lat, name = (51.0, "Zubrin Viaduct") if "Zubrin" in params["q"] else \
+                (47.0, "Alwin Viaduct")
+            return [{"lat": str(lat), "lon": "9.7", "display_name": name, "class": "man_made"}]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(sites_mod, "CACHE_ROOT", tmp), \
+                mock.patch.object(sites_mod, "ris_rows_from_html", return_value=self.PAGE), \
+                mock.patch.object(util, "polite_json", side_effect=ask), \
+                mock.patch("geochallenge.clues.deepmatch.MatchSession"), \
+                mock.patch("geochallenge.clues.verify.verify_pair", return_value={
+                    "same_place": True, "score": 1.0, "frac50": 0.02, "band": "same"}):
+            image = os.path.join(tmp, "q.jpg")
+            open(image, "wb").close()
+            return sites_mod.sites(
+                image, out=os.path.join(tmp, "out"), page=image,
+                photo_fetcher=lambda site, out, **_kw: [f"{site['name']}_{n}" for n in range(3)],
+                match=lambda _image, images, backend: [
+                    {"image": path, "score": 1.0, "frac50": 0.02} for path in images])
+
+    def test_a_site_whose_rival_could_not_be_looked_up_is_not_confirmed(self):
+        # the geocoder refused the true bridge's name: its look-alike stood alone in the
+        # table and was CONFIRMED
+        from geochallenge.agent.loop import evidence_from
+        for refuse, kinds in (("Zubrin", []), ("Alwin", [])):
+            result = self.run_sites(refuse)
+            (site,) = result["sites"]
+            self.assertEqual((site["verified_refs"], site["verified"]), (3, False), refuse)
+            self.assertRegex(result["table"], "place lookups? got no answer")
+            self.assertEqual([record["kind"] for record in evidence_from("sites q.jpg", result)
+                              if record["kind"] == "verify_pair"], kinds)
+        result = self.run_sites(None)  # both looked up: each is the other's rival
+        self.assertEqual([site.get("verified") for site in result["sites"]][0], False)
+        self.assertNotIn("no answer", result["table"])
+
+    def test_a_site_alone_on_a_page_that_was_looked_up_is_confirmed(self):
+        with mock.patch.object(TestUnplacedRivals, "PAGE", self.PAGE[::2]):
+            (site,) = self.run_sites(None)["sites"]
+        self.assertTrue(site["verified"])
+
+
+class TestDefaultFolder(unittest.TestCase):
+    def test_two_photos_with_one_file_name_do_not_share_a_saved_page(self):
+        # without --out the folder was named after the file alone: a second query.jpg was
+        # answered from the first one's search page
+        folders = []
+
+        def search(_image, out):
+            folders.append(os.path.dirname(out))
+            return {"status": "captcha"}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(sites_mod, "CACHE_ROOT", tmp), \
+                mock.patch("geochallenge.providers.ris_yandex.search", side_effect=search):
+            for photo in (b"a tower", b"a road", b"a tower"):
+                path = os.path.join(tmp, "query.jpg")
+                with open(path, "wb") as handle:
+                    handle.write(photo)
+                sites_mod.sites(path)
+        self.assertEqual(folders[0], folders[2])
+        self.assertNotEqual(folders[0], folders[1])
 
 
 class TestNominatimLanguage(unittest.TestCase):

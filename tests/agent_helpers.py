@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import unittest.mock
 
 
 class ScriptedLLM:
@@ -58,3 +59,7 @@ class QueryCase(unittest.TestCase):
         with open(self.image, "wb") as handle:
             handle.write(b"query photo bytes")
         self.out = os.path.join(self.tmp, "agent")
+        cache = unittest.mock.patch.dict(  # nothing is written to the checkout's own
+            os.environ, {"GEOCHALLENGE_CACHE": os.path.join(self.tmp, "cache")})
+        cache.start()
+        self.addCleanup(cache.stop)

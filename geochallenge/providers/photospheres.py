@@ -31,6 +31,7 @@ FAILS_MAX = 5  # lookups failing in a row: a blocked or unreachable endpoint, le
 # grid: neither of them, then a third matching sphere 66 m from the spot. ~50 more lookups
 INNER_RADIUS_M = 100.0
 INNER_SPACING_M = 25.0
+LOOKUP_M = 120.0  # how far around its point one lookup searches
 
 
 def grid(radius_m, spacing_m):
@@ -108,14 +109,19 @@ def parse_pano(data):
 def find(lat, lon, radius_m=500, spacing_m=150.0):
     """``(spheres, failed)``: the nearest user pano around every grid point, nearest
     first, and how many lookups got no answer. Politely paced; FAILS_MAX failures in a
-    row stop the search (the lookups never sent count as failed). A search with failures is no answer to reuse: it is kept under another
-    name, read only by cached_pano."""
+    row stop the search (the lookups never sent count as failed). A search with failures
+    is no answer to reuse: it is kept under another name, read only by cached_pano."""
     folder = cache_dir("photospheres")
     cache_path = os.path.join(folder, f"grid_{lat:.4f}_{lon:.4f}_{radius_m:g}_{spacing_m:g}"
                                       f"_in{INNER_RADIUS_M:g}_{INNER_SPACING_M:g}.json")
+
+    def reachable(rows):
+        """Without the few spheres recorded up to 29 km from the lookup that found them (7 of
+        978 saved ones): a pass is filed at the recorded position."""
+        return [row for row in rows if metres(row, lat, lon) <= radius_m + LOOKUP_M]
     if os.path.exists(cache_path):
         with open(cache_path) as handle:
-            return json.load(handle), 0
+            return reachable(json.load(handle)), 0
     panos, failed = {}, 0
     per_lat = 111320.0
     per_lon = 111320.0 * math.cos(math.radians(lat))
@@ -123,7 +129,7 @@ def find(lat, lon, radius_m=500, spacing_m=150.0):
     in_a_row = 0
     for calls, (north, east) in enumerate(offsets, 1):
         try:
-            parsed = parse_pano(_post(_body(lat + north / per_lat, lon + east / per_lon, 120.0)))
+            parsed = parse_pano(_post(_body(lat + north / per_lat, lon + east / per_lon, LOOKUP_M)))
             in_a_row = 0
         except Exception:  # a failed lookup: counted, the scan goes on unless blocked
             parsed, failed, in_a_row = None, failed + 1, in_a_row + 1
@@ -139,7 +145,7 @@ def find(lat, lon, radius_m=500, spacing_m=150.0):
     with open(path + ".part", "w") as handle:  # cached_pano reads every grid file
         json.dump(rows, handle, indent=1)
     os.replace(path + ".part", path)
-    return rows, failed
+    return reachable(rows), failed
 
 
 def check(image, panos, matcher=None, verifier=None):

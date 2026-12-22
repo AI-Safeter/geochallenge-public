@@ -1710,10 +1710,10 @@ class Executor:
     """Runs one registered geochal command in-process and returns its object."""
 
     def run(self, tokens):
-        from ..cli import build_parser, upright_args
+        from ..cli import build_parser, call, upright_args
         parser = build_parser()
         args = upright_args(parser.parse_args(tokens))
-        obj, text = args.func(args)
+        obj, text = call(args)
         if args.command == "ris" and isinstance(obj, dict) and obj.get("page"):
             try:  # give the brain readable place names, not just image scores
                 from ..sites import extract_place_queries, ris_rows_from_html
