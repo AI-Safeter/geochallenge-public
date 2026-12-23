@@ -1,4 +1,4 @@
-"""Reference photos near a point: Commons (nearcoord + camera heading) and Camptocamp."""
+"""Reference photos near a point: Wikimedia Commons (with the camera's heading) and Camptocamp."""
 import json
 import math
 import os

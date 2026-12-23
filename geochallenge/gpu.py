@@ -151,8 +151,10 @@ def maybe_present(env=None):
     visible = (os.environ if env is None else env).get("CUDA_VISIBLE_DEVICES")
     if visible is not None and visible.strip() in ("", "-1"):
         return False
-    return any(os.path.exists(path) for path in ("/dev/nvidiactl", "/dev/dxg",
-                                                 "/proc/driver/nvidia"))
+    # under WSL every card has a /dev/dxg; NVIDIA's driver brings the library beside it
+    return any(all(map(os.path.exists, paths)) for paths in (
+        ("/dev/nvidiactl",), ("/proc/driver/nvidia",),
+        ("/dev/dxg", "/usr/lib/wsl/lib/libcuda.so.1")))
 
 
 class GpuLock:

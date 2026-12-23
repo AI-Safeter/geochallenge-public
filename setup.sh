@@ -176,6 +176,7 @@ export GEOCHAL_THREADS=$THREADS OMP_NUM_THREADS=$THREADS MKL_NUM_THREADS=$THREAD
 export GEOCHAL_GPU_MIN_FREE_GB=$GPU_MIN_FREE_GB
 export PLAYWRIGHT_BROWSERS_PATH="$ROOT/.cache/ms-playwright"
 export PYTHONPATH="$ROOT"
+unalias geochal 2>/dev/null || :  # what an older version of this file made of it
 geochal() { "$ROOT/.cache/venv/bin/python" -m geochallenge "\$@"; }
 ENV
 

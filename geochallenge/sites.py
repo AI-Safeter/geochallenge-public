@@ -267,8 +267,10 @@ def rank_candidates(sites, rows, limit=6):
 # Geocoding (Nominatim + Wikidata/Commons coordinates), cached on disk
 
 class GeocodeCache:
-    def __init__(self, path=None):
-        self.path = path or os.path.join(CACHE_ROOT, "geocode_cache.json")
+    def __init__(self, path="geocode_cache.json"):
+        # the checkout's own folder, which the runs of a benchmark share; a plugin has none
+        folder = CACHE_ROOT if os.path.isdir(CACHE_ROOT) else util.cache_dir()
+        self.path = os.path.join(folder, path)
         try:
             with open(self.path) as handle:
                 self.data = json.load(handle)
@@ -687,8 +689,8 @@ def sites(image, out=None, page=None, ris_json=None, max_sites=6, per_site=8,
     ``OUT/ris/page.html`` is reused, and only then is the image uploaded.
     """
     # the photo's own folder: another photo of the same file name must not find its page there
-    out = out or os.path.join(CACHE_ROOT, "sites", f"{_slug(os.path.basename(image))}_"
-                                                   f"{util.file_digest(image)[:8]}")
+    out = out or util.cache_dir("sites", f"{_slug(os.path.basename(image))}_"
+                                         f"{util.file_digest(image)[:8]}")
     os.makedirs(out, exist_ok=True)
     if page is None and ris_json:
         with open(ris_json) as handle:

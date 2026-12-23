@@ -73,8 +73,9 @@ def _tools():
          "description": "Says where a photo was taken: the place, coordinates, a radius, other "
                         "places it could be, the clues seen, and a page with a map. A vision model "
                         "looks at it once, about 10 s. With quick=false the tools then search for "
-                        "the exact spot, up to 20 minutes, which needs the full installation: only "
-                        "when the exact spot is wanted. The answer is a LEAD unless it says "
+                        "the exact spot, up to 20 minutes, which needs the full installation and "
+                        "an NVIDIA GPU: only when the exact spot is wanted. The answer is a LEAD "
+                        "unless it says "
                         "CONFIRMED. The photo's pixels go to the model's provider; with quick="
                         "false also to Yandex's image search and, if it was set up, Google's.",
          "inputSchema": {
@@ -122,10 +123,12 @@ def _said(text, wrong=False):
 
 def _words(name, given, options):
     """The words after `geochal` for one call; ValueError says what is wrong with it."""
-    known = {"command"} if name == "run" else {"photos", "hint", "quick"}
-    unknown = ", ".join(sorted(set(given) - known))
+    known = {"run": ("command",), "locate": ("photos", "hint", "quick")}.get(name)
+    if not known:
+        raise Fault(-32602, f"no tool {name}")
+    unknown = ", ".join(sorted(set(given) - set(known)))
     if unknown:
-        raise ValueError(f"unknown: {unknown}")
+        raise ValueError(f"unknown: {unknown}. {name} takes {', '.join(known)}")
     if name == "run":
         line = given.get("command")
         line = line if isinstance(line, str) else ""
@@ -139,8 +142,6 @@ def _words(name, given, options):
         if wrong:
             raise ValueError(f"{wrong}; `help` lists the commands")
         return ["--json", *words]
-    if name != "locate":
-        raise Fault(-32602, f"no tool {name}")
     photos, hint, quick = given.get("photos"), given.get("hint"), given.get("quick", True)
     if not isinstance(photos, list) or not photos:
         raise ValueError("photos: a list of file names")
@@ -219,9 +220,9 @@ class Server:
             raise Fault(-32602, "arguments are an object")
         if name == "run" and str(given.get("command")).strip() == "help":
             out = cache_dir("mcp", f"{datetime.datetime.now():%Y%m%d-%H%M%S}")
-            return self.result(number, _said(
-                "Give every call an --out of its own.\n"
-                + catalog_text("PHOTO", out, _offered())), modern)
+            listed = catalog_text("PHOTO", out, _offered()).replace("`look ", "open `")
+            return self.result(number, _said(  # `look` is a word of the loop's models only
+                f"Give every call an --out of its own.\n{listed}"), modern)
         notes = tempfile.TemporaryFile()
         try:
             words = _words(name, given, self.options)

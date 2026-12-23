@@ -191,6 +191,28 @@ class TestReverseGeocoderCache(unittest.TestCase):
             self.assertEqual(loop.reverse_geocoder_cached(10.0, 20.0), "Somewhere")  # cached now
             self.assertEqual(replies, [])
 
+    def test_answers_are_kept_where_there_is_no_cache_folder(self):
+        """A plugin has none: every repeated question went to Nominatim again."""
+        from geochallenge import sites
+        from geochallenge.agent import loop
+        with tempfile.TemporaryDirectory() as tmp:
+            own, checkout = os.path.join(tmp, "own"), os.path.join(tmp, "checkout", ".cache")
+            with mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": own}), \
+                    mock.patch.object(sites, "CACHE_ROOT", checkout), \
+                    mock.patch("geochallenge.providers.nominatim.reverse",
+                               return_value={"display_name": "Somewhere"}) as reverse, \
+                    mock.patch("geochallenge.providers.nominatim.search",
+                               return_value=[{"lat": "1", "lon": "2"}]) as search:
+                for kept_in in (own, checkout):  # a benchmark's runs share the checkout's
+                    for _call in range(2):
+                        self.assertEqual(loop.reverse_geocoder_cached(10.0, 20.0), "Somewhere")
+                        sites.geocode("Kelmora")
+                    self.assertEqual(sorted(os.listdir(kept_in)),
+                                     ["geocode_cache.json", "reverse_cache.json"])
+                    self.assertEqual((reverse.call_count, search.call_count), (1, 1))
+                    reverse.reset_mock(), search.reset_mock()
+                    os.makedirs(checkout, exist_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

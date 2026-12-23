@@ -86,7 +86,7 @@ class TestPage(unittest.TestCase):
         self.assertNotIn("script", page.tags)
         self.assertIn("<script>alert(1)</script> on a wall & a \"quote\"", page.text)
         nasty, final = '"><b>x</b>', confirmed()
-        final.update(verdict="LEAD", missing=nasty, no_look=nasty)
+        final.update(verdict="LEAD", missing=nasty, no_look=f"no look: {nasty}")
         final["location"]["name"] = final["evidence"][0]["detail"] = nasty
         final["estimate"].update(clues=[nasty], places=[
             {**final["estimate"]["places"][0], "place": nasty}])

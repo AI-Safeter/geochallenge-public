@@ -142,6 +142,21 @@ class TestSmallInstallation(unittest.TestCase):
                 self.assertIn(f"{words[0]} needs", error)
                 self.assertIn(setup, error)
 
+    def test_it_is_told_which_python_has_it(self):
+        """After setup.sh the environment of the quick start is still the active one."""
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(util, "PROJECT_ROOT", folder):
+            os.mkdir(os.path.join(folder, ".git"))
+            for name in ("env.sh", "venv/bin/python"):
+                path = os.path.join(folder, ".cache", *name.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "w").close()
+            with mock.patch.dict(sys.modules, {"playwright": None}):
+                status, error = self.told("ris", "a.jpg")
+        self.assertEqual(status, 1)
+        self.assertIn(f"source {folder}/.cache/env.sh", error)
+        self.assertNotIn("setup.sh", error)
+
     def test_an_installed_plugin_is_no_place_for_it(self):  # its next update replaces the folder
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(util, "PROJECT_ROOT", folder):
@@ -288,6 +303,17 @@ class TestHeic(unittest.TestCase):
         self.assertEqual([os.path.basename(path) for path in (args.image, *args.others)],
                          ["my phone.jpg"] * 2)
         self.assertTrue(os.path.basename(args.out).startswith("my phone-"))
+        plain = os.path.join(self.folder, "a.jpg")
+        Image.new("RGB", (8, 8)).save(plain)
+        for words, field in ((["verify", plain, self.photo], "reference"),
+                             (["match", plain, self.photo], "images"),
+                             (["refsheet", plain, self.photo, "--out", "o.jpg"], "refs"),
+                             (["session", "start", self.photo, "--out", "o"], "target"),
+                             (["session", "run", "o", "--", "exif", self.photo], "rest")):
+            with mock.patch.object(cli, f"cmd_{words[0]}", side_effect=ValueError) as asked, \
+                    mock.patch.object(cli, "_check_engine"):  # also without the matcher
+                self.run_it(*words)
+            self.assertIn("my phone.jpg", str(getattr(asked.call_args.args[0], field)), words)
 
     def test_without_the_library_it_is_told_what_to_do(self):
         with mock.patch.dict(sys.modules, {"pi_heif": None}):
@@ -301,6 +327,17 @@ class TestHeic(unittest.TestCase):
         status, told = self.run_it("exif", self.photo)
         self.assertEqual(status, 1)
         self.assertRegex(told["error"], "my phone.heic is cut off")
+
+    def test_the_preview_in_a_photo_replaces_no_file(self):
+        for name, status in ((b"a", 0), (b"b", 1)):
+            photo = os.path.join(self.folder, f"{name.decode()}.jpg")
+            Image.new("RGB", (8, 8)).save(photo)
+            with open(photo, "ab") as handle:
+                handle.write(b"\xff\xd8\xff preview of " + name + b"\xff\xd9")
+            ended, told = self.run_it("exif", photo, "--out", self.folder)
+            self.assertEqual(ended, status, told)
+            with open(os.path.join(self.folder, "preview.jpg"), "rb") as handle:
+                self.assertIn(b"preview of a", handle.read())
 
     @unittest.skipUnless(importlib.util.find_spec("pi_heif"), "needs pi-heif")
     def test_a_damaged_exif_block_costs_only_itself(self):
@@ -763,6 +800,24 @@ class TestRotationAndAuxFixes(unittest.TestCase):
             self.assertNotEqual(seen[0], original)
             with open(out) as handle:
                 self.assertEqual(list(json.load(handle)), ["phone"])
+
+    def test_country_tells_why_it_ranked_nothing(self):
+        died = "region worker died: No module named 'torch'"
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache(tmp)
+            names = [os.path.join(tmp, name) for name in ("a.jpg", "b.jpg")]
+            for name in names:
+                Image.new("RGB", (30, 20)).save(name)
+
+            def ask(*replies):
+                session = mock.Mock(rank=mock.Mock(side_effect=replies))
+                with mock.patch("geochallenge.clues.country.CountrySession",
+                                return_value=session):
+                    return cli.cmd_country(cli.build_parser().parse_args(["country", *names]))[0]
+            self.assertEqual(ask({"error": died}, {"error": died})["error"], died)
+            one = ask({"countries": [{"country": "Austria", "prob": 0.4}]}, {"error": died})
+            self.assertNotIn("error", one)
+            self.assertEqual(one["errors"], {names[1]: died})
 
 
 if __name__ == "__main__":

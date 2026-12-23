@@ -1,4 +1,7 @@
 """scan: VPR-only ranking of candidate solve tiles."""
+import contextlib
+import io
+import json
 import os
 import tempfile
 import unittest
@@ -363,6 +366,21 @@ class TestPano(unittest.TestCase):
         self.assertIn("pano", [tool.name for tool in brain_registry()])
         self.assertIsNone(check_command("pano --lat 15.3 --lon -61.4 --radius 1000")[1])
 
+    def test_a_lookup_that_failed_is_not_told_as_no_street_view(self):
+        from geochallenge.providers import streetview_web as sv
+        point = ["--lat", "15.3", "--lon", "-61.4"]
+        for words in (["pano", *point], ["streetview", *point, "--out", "o"],
+                      ["look", *point, "--yaw", "0", "--out", "o"]):
+            for answer, status in (({"error": "request failed after 1 attempts"}, 1),
+                                   ({"found": False, "panoid": None}, 0)):
+                with mock.patch.object(sv, "find", return_value=dict(answer)), \
+                        mock.patch.object(sv, "find_official", return_value=dict(answer)), \
+                        contextlib.redirect_stdout(io.StringIO()) as printed:
+                    self.assertEqual(cli.main([*words, "--json"]), status, words)
+                told = json.loads(printed.getvalue())
+                self.assertEqual("error" in told, status == 1, told)
+                self.assertEqual("no" in told.get("note", "").split(), status == 0, told)
+
 
 class TestSolveDeadline(unittest.TestCase):
     """A chunk starts only if one as slow as the slowest so far ends before the deadline."""
@@ -607,6 +625,16 @@ class TestReferenceImages(unittest.TestCase):
             ["verify", __file__, "/nonexistent/ref.jpg"]))
         self.assertIn("image not found", result["error"])
 
+    def test_a_pair_that_was_not_compared_is_an_error_too(self):
+        """A script would read "same_place": false as a real no."""
+        for reasons, failed in ((["backend error: worker died"], True),
+                                (["low confident match share"], False)):
+            outcome = {"same_place": False, "band": "noise", "frac50": 0.0, "reasons": reasons}
+            with mock.patch("geochallenge.clues.verify.verify_pair", return_value=outcome):
+                result, _ = cli.cmd_verify(cli.build_parser().parse_args(
+                    ["verify", __file__, __file__]))
+            self.assertEqual(result, {"error": reasons[0]} if failed else outcome)
+
     def test_only_wikimedia_urls_are_downloaded(self):
         paths, error = cli.local_images(["https://example.com/a.jpg"])
         self.assertIsNone(paths)
@@ -655,6 +683,14 @@ class TestStreetviewViews(unittest.TestCase):
         result, tmp = self.run_streetview(["--panoid", "abc", "--yaw", "0,180"], {})
         self.assertEqual([f["yaw"] for f in result["files"]], ["0", "180"])
         self.assertTrue(all(f["path"].startswith(tmp) for f in result["files"]))
+
+    def test_the_names_of_the_files_hold_no_path(self):  # they would lead out of --out
+        for words in (["--panoid", "abc", "--yaw", "0,1/../../x"],
+                      ["--panoid", "a/../../x", "--yaw", "0"]):
+            result, _tmp = self.run_streetview(words, {})
+            self.assertEqual(list(result), ["error"], words)
+        result, _tmp = self.run_streetview(["--panoid", "a-_9", "--yaw", "0, 22.5,-90"], {})
+        self.assertEqual([f["yaw"] for f in result["files"]], ["0", "22.5", "-90"])
 
 
 class TestScanArea(unittest.TestCase):

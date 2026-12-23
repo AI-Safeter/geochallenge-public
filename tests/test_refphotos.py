@@ -52,6 +52,10 @@ class TestBusyCommons(unittest.TestCase):
             self.assertIn("File:Mill Lane.jpg", json.dumps(told))
             # Commons refuses "300.0", which refphotos read as "no photos here"
             self.assertIsInstance(self.asked.call_args_list[0].args[1]["ggsradius"], int)
+        # where each camera stood is a second question
+        status, told, pauses = self.ask("refphotos", self.files("Mill Lane"), self.BUSY,
+                                        self.POSES)
+        self.assertEqual((status, told["count"], pauses), (0, 1, [commons.API_RETRY_DELAYS[0]]))
 
     def test_that_it_stays_busy_is_told(self):
         busy = [self.BUSY] * (1 + len(commons.API_RETRY_DELAYS))

@@ -284,7 +284,7 @@ def clues_to_countries(facts):
 
 
 GUIDEBOOK_NOTE = ("guidebook table is not shipped (unclear rights); build it locally "
-                  "with: python tools/build_clue_tables.py guidebook")
+                  "with: .cache/venv/bin/python tools/build_clue_tables.py guidebook image_clue")
 CLUE_POOL = 20  # results per feature that vote for countries
 
 

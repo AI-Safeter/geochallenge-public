@@ -1,5 +1,3 @@
-import contextlib
-import io
 import os
 import tempfile
 import unittest
@@ -133,10 +131,9 @@ class TestCliCommands(unittest.TestCase):
             self.assertEqual((told["panoid"], len(told["files"])), ("A" * 22, 2))
             self.assertNotIn("neighbours", told)
             asked.return_value = {**none, "lat": None, "lon": None}
-            with contextlib.redirect_stdout(io.StringIO()) as printed, \
-                    self.assertRaises(SystemExit):
-                args.func(args)
-            self.assertIn("no Street View panorama within 50 m", printed.getvalue())
+            told = args.func(args)[0]
+            self.assertEqual((told["found"], told["note"]),
+                             (False, "no Street View panorama within 50 m"))
 
 
 if __name__ == "__main__":

@@ -75,15 +75,23 @@ class TestVehicleMatches(unittest.TestCase):
         outcomes = {"bus.jpg": {"frac50": 0.05, "band": "vehicle", "same_place": False},
                     "house.jpg": {"frac50": 0.01, "band": "same", "same_place": True}}
         spheres = "geochallenge.providers.photospheres."
-        with mock.patch(spheres + "cached_pano", return_value={"lat": 48.1, "lon": 11.6}), \
-                mock.patch(spheres + "download_equirect"), \
-                mock.patch(spheres + "cut_views", return_value=views), \
-                mock.patch("geochallenge.clues.deepmatch.MatchSession"), \
-                mock.patch("geochallenge.clues.verify.verify_pair",
-                           side_effect=lambda _query, ref, **_: outcomes[ref]):
-            result, _ = cli.cmd_verify(cli.build_parser().parse_args(
-                ["verify", "q.jpg", "--ref-pano", "abc"]))
-        self.assertEqual(result["best"]["yaw"], 90)
+
+        def look():
+            with mock.patch(spheres + "cached_pano", return_value={"lat": 48.1, "lon": 11.6}), \
+                    mock.patch(spheres + "download_equirect"), \
+                    mock.patch(spheres + "cut_views", return_value=views), \
+                    mock.patch("geochallenge.clues.deepmatch.MatchSession"), \
+                    mock.patch("geochallenge.clues.verify.verify_pair",
+                               side_effect=lambda _query, ref, **_: outcomes[ref]):
+                return cli.cmd_verify(cli.build_parser().parse_args(
+                    ["verify", "q.jpg", "--ref-pano", "abc"]))[0]
+        self.assertEqual(look()["best"]["yaw"], 90)
+        stopped = {"frac50": 0.0, "band": "noise", "same_place": False,
+                   "reasons": ["backend error: worker died"]}
+        outcomes["bus.jpg"] = stopped
+        self.assertEqual(look()["best"]["yaw"], 90)
+        outcomes["house.jpg"] = stopped  # no view was compared at all
+        self.assertEqual(look(), {"error": "backend error: worker died"})
 
 
 if __name__ == "__main__":

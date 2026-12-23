@@ -16,7 +16,9 @@ class TestTiles(unittest.TestCase):
     def test_cache_is_repo_local_and_overridable(self):
         from geochallenge import terrain
         from geochallenge.util import PROJECT_ROOT
-        self.assertEqual(terrain.cache_dir(), os.path.join(PROJECT_ROOT, ".cache", "dem"))
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GEOCHALLENGE_CACHE", None)
+            self.assertEqual(terrain.cache_dir(), os.path.join(PROJECT_ROOT, ".cache", "dem"))
         with mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": "/elsewhere"}):
             self.assertEqual(terrain.cache_dir(), "/elsewhere/dem")
 
@@ -24,8 +26,10 @@ class TestTiles(unittest.TestCase):
         from geochallenge import terrain
         from geochallenge.clues import deepmatch
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        for path in (terrain.cache_dir(), deepmatch.VENV):
-            self.assertTrue(os.path.abspath(path).startswith(root + os.sep), path)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GEOCHALLENGE_CACHE", None)
+            for path in (terrain.cache_dir(), deepmatch.VENV):
+                self.assertTrue(os.path.abspath(path).startswith(root + os.sep), path)
 
 
 class TestHorizon(unittest.TestCase):

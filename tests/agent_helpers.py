@@ -8,6 +8,13 @@ import unittest
 import unittest.mock
 
 
+def own_repository(folder):
+    """``folder`` as `--llm claude` finds it from its second call on, without starting git."""
+    os.makedirs(os.path.join(folder, ".git"), exist_ok=True)
+    with open(os.path.join(folder, ".git", "HEAD"), "w") as handle:
+        handle.write("ref: refs/heads/main\n")
+
+
 class ScriptedLLM:
     """Fake brain: returns scripted replies and records the prompts.
 

@@ -125,7 +125,7 @@ class TestProtocol(ServerTest):
                            ('{"jsonrpc": "2.0", "id": 5, "method": "resources/list"}', -32601),
                            ('{"jsonrpc": "2.0", "id": null, "method": "ping"}', -32600),
                            ('{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": '
-                            '{"name": "rm", "arguments": {}}}', -32602)):
+                            '{"name": "rm", "arguments": {"path": "x"}}}', -32602)):
             self.client.send(line)
             self.assertEqual(self.client.hear()["error"]["code"], code, line)
         with mock.patch.object(mcp, "_tools", side_effect=OSError("disk full")):
@@ -195,6 +195,8 @@ class TestRun(ServerTest):
         self.assertFalse(listed["isError"])
         for told in ("geocode-name", "solve PHOTO --bbox", self.folder, "an --out of its own"):
             self.assertIn(told, listed["content"][0]["text"])
+        self.assertIn("open `", listed["content"][0]["text"])
+        self.assertNotIn("`look ", listed["content"][0]["text"])  # `run` has no such command
         for asked in ("osm --help", "help osm", " help  osm "):
             one = self.client.call("run", command=asked)
             self.assertFalse(one["isError"], one)
@@ -209,7 +211,7 @@ class TestRun(ServerTest):
         """The model reads a result and mends it; a protocol error it may never see."""
         for command, more, why in (
                 ("word-hint Cote d'Azur", {}, "double quotes"),
-                ("word-hint pan", {"cwd": "/tmp"}, "cwd"),
+                ("word-hint pan", {"cwd": "/tmp"}, "unknown: cwd. run takes command"),
                 ("word-hint " + "x" * 3_000_000, {}, "too long"),  # else a minute of splitting
                 ("word-hint a\0b", {}, "null byte"), ("word-hint \ud800", {}, "surrogates")):
             result = self.client.call("run", command=command, **more)

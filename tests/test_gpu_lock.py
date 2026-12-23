@@ -248,6 +248,14 @@ class TestLockFile(LockTestCase):
         self.assertEqual(os.path.dirname(gpu.lock_path(0)), self.tmp.name)
         self.assertFalse(gpu.maybe_present({"CUDA_VISIBLE_DEVICES": ""}))
 
+    def test_windows_gives_every_computer_a_dxg(self):  # with an AMD or Intel card too
+        driver = "/usr/lib/wsl/lib/libcuda.so.1"
+        for there, told in ((["/dev/dxg"], False), (["/dev/dxg", driver], True),
+                            ([driver], False), ([], False),
+                            (["/dev/nvidiactl"], True), (["/proc/driver/nvidia"], True)):
+            with mock.patch.object(gpu.os.path, "exists", there.__contains__):
+                self.assertEqual(gpu.maybe_present({}), told, there)
+
 
 class TestMatcherWorker(LockTestCase):
     """deepmatch_worker.free_gpu, the matcher's real device choice, in real processes."""

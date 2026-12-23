@@ -5,8 +5,10 @@ import os
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
+from agent_helpers import own_repository
 from geochallenge.agent import llm
 
 TMP = os.environ.get("TMPDIR") or tempfile.gettempdir()
@@ -39,7 +41,7 @@ class TestClaudeBrain(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=TMP)
         self.brain = os.path.join(self.tmp.name, "brain")
-        os.makedirs(os.path.join(self.brain, ".git"))  # already its own repository
+        own_repository(self.brain)
         self.image = os.path.join(self.tmp.name, "view.jpg")
         with open(self.image, "wb") as handle:
             handle.write(b"\xff\xd8\xff\xe0fakejpeg")
@@ -111,7 +113,25 @@ class TestClaudeBrain(unittest.TestCase):
         fresh = os.path.join(self.tmp.name, "fresh")
         brain = llm.ClaudeCodeLLM(brain_dir=fresh)
         self.assertEqual(brain._workdir(), fresh)
-        self.assertTrue(os.path.isdir(os.path.join(fresh, ".git")))
+        self.assertEqual(os.listdir(fresh), [".git"])
+
+    def test_first_calls_at_once_share_the_folder(self):
+        """An assistant that is given two photos asks about both together."""
+        for number in range(3):
+            fresh = os.path.join(self.tmp.name, f"fresh{number}")
+            with ThreadPoolExecutor(8) as pool:
+                made = list(pool.map(
+                    lambda _: llm.ClaudeCodeLLM(brain_dir=fresh)._workdir(), range(8)))
+            self.assertEqual((made, os.listdir(fresh)), ([fresh] * 8, [".git"]))
+            subprocess.run(["git", "-C", fresh, "rev-parse", "--git-dir"], check=True,
+                           capture_output=True)
+
+    def test_a_half_made_repository_is_none(self):
+        """Without a whole one Claude Code would take the project's own memory and rules."""
+        half = os.path.join(self.tmp.name, "half")
+        os.makedirs(os.path.join(half, ".git", "hooks"))
+        with self.assertRaisesRegex(llm.LLMError, f"{half}/.git .*remove it"):
+            llm.ClaudeCodeLLM(brain_dir=half)._workdir()
 
     def test_refuses_to_run_without_isolation(self):
         def no_git(command, **kwargs):

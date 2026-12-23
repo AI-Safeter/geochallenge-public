@@ -505,8 +505,12 @@ class TestCliAndRegistry(unittest.TestCase):
                 args = build_parser().parse_args(
                     ["crop", photo, "--box", box, "--output", os.path.join(tmp, name)])
                 return args.func(args)[0]
-            for box in ("1,2,3", "a,b,c,d", "0.1,0.1,0.5,0.5", "60,0,90,40", "9,9,9,20"):
+            for box in ("1,2,3", "a,b,c,d", "0.1,0.1,0.5,0.5", "60,0,90,40", "9,9,9,20",
+                        "0,40,9,50", "-9,0,0,9"):
                 self.assertRegex(crop(box)["error"], "--box.*left,top,right,bottom.*60 x 40", box)
+            for box, kept in (("-100,-100,5000,5000", [0, 0, 60, 40]), ("45,5,99,15",
+                                                                        [45, 5, 60, 15])):
+                self.assertEqual(crop(box)["box"], kept)  # no black where the photo ends
             self.assertRegex(crop("0,0,9,9", "part.heic")["error"], "part.heic.*.jpg or .png")
             self.assertNotIn("error", crop("0,0,30,40"))
             with Image.open(os.path.join(tmp, "part.png")) as part:

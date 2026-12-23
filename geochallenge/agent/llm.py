@@ -25,6 +25,7 @@ the provider says when it lifts) instead of retrying for nothing; OpenCode waits
 limit that lifts within QUOTA_WAIT_MAX_S. ``deadline`` (set by the agent loop to the end
 of the run's time budget) caps every call and every wait.
 """
+import contextlib
 import json
 import os
 import random
@@ -32,6 +33,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 
 from ..util import cache_dir, thread_env
@@ -352,10 +354,17 @@ class ClaudeCodeLLM(BaseLLM):
         """The isolated working folder (created once): refuses to run without it."""
         path = self.brain_dir or cache_dir("claude_brain")
         os.makedirs(path, exist_ok=True)
-        if not os.path.isdir(os.path.join(path, ".git")):
-            try:
-                subprocess.run(["git", "init", "-q", path], check=True, capture_output=True,
-                               timeout=30)
+        repository = os.path.join(path, ".git")
+        head = os.path.join(repository, "HEAD")
+        if not os.path.isfile(head):
+            try:  # made aside and renamed: calls that begin together would meet in one `git init`
+                with tempfile.TemporaryDirectory(dir=path) as aside:
+                    subprocess.run(["git", "init", "-q", aside], check=True, capture_output=True,
+                                   timeout=30)
+                    with contextlib.suppress(OSError):  # another call was faster
+                        os.rename(os.path.join(aside, ".git"), repository)
+                if not os.path.isfile(head):
+                    raise OSError(f"{repository} is no whole repository: remove it")
             except (OSError, subprocess.SubprocessError) as exc:
                 raise LLMError(f"cannot isolate the claude brain in {path} (git init "
                                f"failed: {exc}); refusing to run it in the project") from exc

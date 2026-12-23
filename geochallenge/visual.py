@@ -214,7 +214,7 @@ def _draw_tile(canvas, draw, box, image_h, tile):
 def sheet_table(out, size, tiles, truncated):
     refs = len(tiles) - 1
     lines = [f"sheet {out} ({size[0]}x{size[1]}): tile Q = the query photo, tiles 1-{refs} = "
-             f"references; `look {out}` to compare them",
+             f"references; open it to compare them (in an agent run: `look {out}`)",
              f"{'tile':4} {'label':36} {'score':34} {'lat,lon':20} file"]
     for tile in tiles:
         note = f"  [{tile['problem']}]" if tile.get("problem") else ""
@@ -1260,7 +1260,7 @@ def footprint_table(result):
              if result.get("center") else "in bbox " + ",".join(f"{v:.5f}" for v in result["bbox"]))
     lines = [f"footprints {out} ({result['size'][0]}x{result['size'][1]}): OSM {where}, "
              f"{result['side_m'][0]} x {result['side_m'][1]} m, {result['m_per_px']} m/px, "
-             f"north up; `look {out}`",
+             f"north up; open it (in an agent run: `look {out}`)",
              f"osm: {counts['buildings']} buildings ({counts['with_levels']} with levels, "
              f"{counts['with_numbers']} with house numbers), {counts['roads']} road ways, "
              f"{counts['railways']} railway ways, {counts['water_areas']} water areas, "

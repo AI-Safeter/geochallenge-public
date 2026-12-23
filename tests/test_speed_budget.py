@@ -24,7 +24,7 @@ from geochallenge.agent.loop import (PRELUDE_TOOLS, RULES, _prompt, prelude_item
 from geochallenge.agent.loop import ACTION_FORMAT, evidence_from
 from geochallenge.agent.registry import brain_registry, catalog_text
 
-from agent_helpers import QueryCase, ScriptedLLM, command, done, trace
+from agent_helpers import QueryCase, ScriptedLLM, command, done, own_repository, trace
 
 TMP = os.environ.get("TMPDIR") or tempfile.gettempdir()
 LEAD = (61.2345, 101.5432)       # made up
@@ -191,7 +191,7 @@ class TestOpenCodeQuota(Case):
 class TestClaudeQuota(Case):
     def brain(self):
         brain_dir = os.path.join(self.tmp, "brain")
-        os.makedirs(os.path.join(brain_dir, ".git"), exist_ok=True)
+        own_repository(brain_dir)
         return ClaudeCodeLLM(brain_dir=brain_dir, backoff=0)
 
     def test_the_plan_limit_raises_a_quota_error_without_retrying(self):
@@ -611,7 +611,7 @@ if __name__ == "__main__":
 
 def claude_brain(folder):
     brain_dir = os.path.join(folder, "brain")
-    os.makedirs(os.path.join(brain_dir, ".git"), exist_ok=True)
+    own_repository(brain_dir)
     return ClaudeCodeLLM(brain_dir=brain_dir, backoff=0)
 
 

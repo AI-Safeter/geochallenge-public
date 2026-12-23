@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import os
 import re
+import shlex
 import shutil
 import sys
 
@@ -27,8 +28,10 @@ def cmd_crop(args):
     from PIL import Image
     image = Image.open(args.image)
     try:
-        x0, y0, x1, y1 = (int(value) for value in args.box.split(","))
-        inside = 0 < x1 > x0 < image.width and 0 < y1 > y0 < image.height
+        left, top, right, bottom = (int(value) for value in args.box.split(","))
+        x0, y0 = max(left, 0), max(top, 0)  # what lies outside the photo would be black
+        x1, y1 = min(right, image.width), min(bottom, image.height)
+        inside = x0 < x1 and y0 < y1
     except ValueError:
         inside = False
     if not inside:
@@ -122,6 +125,9 @@ def cmd_streetview(args):
         if not meta.get("panoid"):
             return {**meta, "found": False, "files": [],
                     "note": f"no official Street View panorama within {args.radius} m"}, None
+    if not re.fullmatch(r"[\w-]+_[\d., +-]+", f"{meta['panoid']}_{args.yaw}"):  # file names
+        return {"error": "--yaw takes compass headings (0,90,180), --panoid the id as it was "
+                         "printed"}, None
     files = []
     for yaw in [part.strip() for part in args.yaw.split(",") if part.strip()]:
         path = os.path.join(args.out, f"{meta['panoid']}_{yaw}.jpg")
@@ -136,16 +142,16 @@ def cmd_streetview(args):
 def cmd_look(args):
     from .providers.streetview_web import find, find_official, thumb
     from .sweep import VIEW_SIZE
-    meta = find(args.lat, args.lon, radius=args.radius)
+    meta = first = find(args.lat, args.lon, radius=args.radius)
     if not meta.get("panoid"):  # a visitor's own panorama hides an official one farther away
         meta = find_official(args.lat, args.lon, radius=args.radius)
         meta.pop("neighbours", None)
     files = []
     if not meta.get("panoid"):
-        emit({**meta, "found": False, "files": [],
-              "note": f"no Street View panorama within {args.radius} m"},
-             as_json=getattr(args, "json", False))
-        raise SystemExit(1)
+        error = meta.get("error") or first.get("error")
+        return ({"error": error} if error else
+                {**meta, "found": False, "files": [],
+                 "note": f"no Street View panorama within {args.radius} m"}), None
     for yaw in [part.strip() for part in args.yaw.split(",") if part.strip()]:
         path = f"{args.out}_{yaw}.jpg"
         entry = {"yaw": yaw, "path": path, "fov": args.fov,
@@ -210,7 +216,7 @@ def cmd_vpr(args):
 
 
 def cmd_verify(args):
-    from .clues.verify import verify_pair
+    from .clues.verify import verify_failed, verify_pair
     if getattr(args, "ref_pano", None):  # verify against a user photosphere
         from .clues.deepmatch import MatchSession
         from .providers.photospheres import cached_pano, cut_views, download_equirect
@@ -221,15 +227,18 @@ def cmd_verify(args):
         path = download_equirect(pano)
         views = cut_views(path, pano, cache_dir("photospheres", args.ref_pano), pitches=(0.0,))
         session = MatchSession(args.query)
-        table = []
+        table, failed = [], []
         try:
             for view in views:
                 result = verify_pair(args.query, view["file"], session=session)
+                failed += [result["reasons"][0]] if verify_failed(result) else []
                 table.append({"yaw": view["yaw"], "heading_unknown": view["heading_unknown"],
                               "frac50": result.get("frac50"), "frac90": result.get("frac90"),
                               "band": result.get("band"), "same_place": result.get("same_place")})
         finally:
             session.close()
+        if failed and len(failed) == len(table):
+            return {"error": failed[0]}, None
         # a view refused for its bus or train must not hide one that matches
         best = max(table, key=lambda row: (bool(row["same_place"]), row.get("frac50") or 0),
                    default={})
@@ -239,6 +248,8 @@ def cmd_verify(args):
     if error:
         return {"error": error}, None
     result = verify_pair(images[0], images[1])
+    if verify_failed(result):  # nothing was compared: no "same_place": false
+        return {"error": result["reasons"][0]}, None
     if getattr(args, "ref_lat", None) is not None and args.ref_lon is not None:
         result["reference"] = {"lat": args.ref_lat, "lon": args.ref_lon}
     return result, None
@@ -840,6 +851,9 @@ def cmd_country(args):
                              "StreetCLIP used that view and every later tool sees it")}
     finally:
         session.close()
+    errors = {image: reply["error"] for image, reply in results.items() if reply.get("error")}
+    if errors and len(errors) == len(results):
+        return {"error": next(iter(errors.values()))}, None
     if args.out:
         payload = {}
         for image, reply in results.items():
@@ -863,6 +877,7 @@ def cmd_country(args):
     scans = {image: line for image, rows in summary.items()
              if (line := scan_line(image, rows + covered.get(image, [])))} if checked else {}
     return {"count": len(results), "out": args.out, "top": summary,
+            **({"errors": errors} if errors else {}),
             **({"orientation": turned} if turned else {}),
             **({"street_view": STREET_VIEW_NOTE} if checked else {}),
             **({"covered": covered, "covered_note": COVERED_NOTE} if covered else {}),
@@ -1046,16 +1061,22 @@ def cmd_agent(args):
 
 def _position_first(photos):
     """The photos, one that holds its own GPS position first: the tools read the first only."""
+    from itertools import combinations
     from .agent.loop import evidence_from
     from .clues.exif import read
     from .util import haversine_km
-    spots = [[(spot["lat"], spot["lon"]) for spot in evidence_from("exif PHOTO", read(photo))]
-             for photo in photos]
-    known = sum(spots, [])
-    apart = max((haversine_km(*known[0], *other) for other in known), default=0)
+    spots = []
+    for photo in photos:
+        try:
+            told = read(photo)
+        except Exception as exc:  # too large, damaged: not every message names the file
+            raise ValueError(str(exc) if photo in str(exc) else f"{photo}: {exc}") from exc
+        spots.append([(spot["lat"], spot["lon"]) for spot in evidence_from("exif PHOTO", told)])
+    apart = max((haversine_km(*one, *other) for one, other in combinations(sum(spots, []), 2)),
+                default=0)
     if apart > 1:
-        raise ValueError(f"by the GPS positions in them these photos were taken {apart:,.0f} km "
-                         "apart: `locate` takes photos of one place")
+        raise ValueError(f"by the GPS positions in them these photos were taken {apart:,.1f} km "
+                         "apart: `locate` takes photos of one place, at most 1 km from each other")
     return [photo for _spot, photo in sorted(zip(spots, photos), key=lambda pair: not pair[0])]
 
 
@@ -1171,11 +1192,13 @@ def cmd_coverage(args):
 
 
 def cmd_plate(args):
-    from .clues.countries import clues_to_countries
+    from .clues.countries import clues_to_countries, table
     from .clues.plate import match
     result = match(args.plate)
     result["clue_ranking"] = clues_to_countries(
         [["plate_format", args.plate]])["ranking"][:5]
+    result["covers"] += (f". `clue_ranking`: {len(table('plate.json'))} countries, by their usual "
+                         "format as it is written, with its spaces and dashes")
     return result, None
 
 
@@ -1269,9 +1292,9 @@ def _lens_lower_half(image, out, wait):
 def cmd_lens(args):
     from urllib.parse import urlparse
     from .providers.ris_lens import search
-    from .util import CACHE_ROOT
-    out = args.out or os.path.join(
-        CACHE_ROOT, "scratch", "lens", os.path.splitext(os.path.basename(args.image))[0])
+    from .util import cache_dir
+    out = args.out or cache_dir("scratch", "lens",
+                                os.path.splitext(os.path.basename(args.image))[0])
     result = search(args.image, out, wait=args.wait)
     if result.get("status") != "ok":
         return {key: result.get(key) for key in
@@ -1303,9 +1326,9 @@ def cmd_lens(args):
 
 def cmd_wise(args):
     from .providers.wise import search
-    from .util import CACHE_ROOT
-    out = args.out or os.path.join(
-        CACHE_ROOT, "scratch", "wise", os.path.splitext(os.path.basename(args.image))[0])
+    from .util import cache_dir
+    out = args.out or cache_dir("scratch", "wise",
+                                os.path.splitext(os.path.basename(args.image))[0])
     result = search(args.image, out, top=args.top)
     if result.get("status") != "ok":
         return {key: result.get(key) for key in
@@ -1328,9 +1351,9 @@ def cmd_ris(args):
     from urllib.parse import urlparse
     from .providers.ris_yandex import parse_results, search, similar_rows
     from .sites import ris_rows_from_html
-    from .util import CACHE_ROOT
-    out = args.out or os.path.join(
-        CACHE_ROOT, "scratch", "ris", os.path.splitext(os.path.basename(args.image))[0])
+    from .util import cache_dir
+    out = args.out or cache_dir("scratch", "ris",
+                                os.path.splitext(os.path.basename(args.image))[0])
     os.makedirs(out, exist_ok=True)
     if args.page:
         status = {"status": "ok", "page": args.page}
@@ -1860,7 +1883,7 @@ def build_parser():
     p.set_defaults(func=cmd_photospheres)
 
     p = sub.add_parser("refphotos", parents=[common],
-                       help="reference photos near a point (Commons nearcoord, Camptocamp)")
+                       help="reference photos near a point (Wikimedia Commons, Camptocamp)")
     p.add_argument("--lat", type=float, required=True)
     p.add_argument("--lon", type=float, required=True)
     p.add_argument("--radius-m", type=float, default=2000.0)
@@ -1939,7 +1962,8 @@ def build_parser():
     p.set_defaults(func=cmd_coverage)
 
     p = sub.add_parser("plate", parents=[common],
-                       help="which of nine South American countries a licence-plate format fits")
+                       help="which countries a licence-plate format fits: nine of South America "
+                            "in detail, 43 of the world by their usual format")
     p.add_argument("plate")
     p.set_defaults(func=cmd_plate)
 
@@ -2166,6 +2190,8 @@ def build_parser():
                    help="run: -- TOOL ARGS (a registered tool; logged as evidence)")
     p.set_defaults(func=cmd_session)
 
+    for listed in sub._choices_actions:  # `geochal TOOL --help` told only how to write it
+        sub.choices[listed.dest].description = listed.help
     return parser
 
 
@@ -2191,7 +2217,13 @@ ENGINES = {**dict.fromkeys(("match", "vpr", "verify", "scan", "solve", "sites", 
 
 
 def _needs_setup(command, option, missing):
-    from .util import setup_place
+    from .util import PROJECT_ROOT, setup_place
+    made = os.path.join(PROJECT_ROOT, ".cache")
+    if (isinstance(missing, ModuleNotFoundError) and os.path.exists(os.path.join(made, "env.sh"))
+            and os.path.realpath(sys.prefix) != os.path.realpath(os.path.join(made, "venv"))):
+        return RuntimeError(f"{command} needs the Python of the full installation, not this one: "
+                            f"run `source {shlex.quote(os.path.join(made, 'env.sh'))}` first "
+                            f"({missing})")
     return RuntimeError(f"{command} needs the full installation: run `bash setup.sh{option}` in "
                         f"{setup_place()} ({missing})")
 

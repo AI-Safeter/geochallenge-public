@@ -8,13 +8,6 @@ from PIL import Image
 from ..util import finite_number
 
 
-def _rational(value):
-    try:
-        return float(value)
-    except TypeError:
-        return value[0] / value[1]
-
-
 def _ref(value):
     if isinstance(value, bytes):
         return value.decode("ascii", "ignore")
@@ -22,12 +15,16 @@ def _ref(value):
 
 
 def _dms(dms, ref):
-    """Signed degrees; None without the letter that says which half of the globe."""
+    """Signed degrees; None without the letter that says which half of the globe, or where the
+    camera did not write three numbers."""
     ref = str(_ref(ref) or "").strip("\0 ").upper()
-    if not dms or ref not in ("N", "S", "E", "W"):
+    try:
+        deg, minutes, seconds = map(finite_number, dms)
+        result = deg + minutes / 60.0 + seconds / 3600.0
+    except (TypeError, ValueError):
         return None
-    deg, minutes, seconds = (_rational(part) for part in dms)
-    result = deg + minutes / 60.0 + seconds / 3600.0
+    if ref not in ("N", "S", "E", "W"):
+        return None
     if ref in ("S", "W"):
         result = -result
     return round(result, 7)
@@ -52,7 +49,7 @@ def fov_from_sensor(focal_mm, focal_plane_x_res, resolution_unit, width_px):
 
 
 def extract_preview(path, out_dir):
-    """Write the embedded preview JPEG to out_dir; returns its path or None."""
+    """Write the embedded preview JPEG to out_dir, over no other file; its path or None."""
     with open(path, "rb") as handle:
         data = handle.read()
     start = data.find(b"\xff\xd8\xff", 2)
@@ -63,7 +60,7 @@ def extract_preview(path, out_dir):
         return None
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, "preview.jpg")
-    with open(out, "wb") as handle:
+    with open(out, "xb") as handle:
         handle.write(data[start:end + 2])
     return out
 
@@ -121,7 +118,8 @@ def read(path):
             if heading is not None:  # GPSImgDirection: camera compass heading
                 block["img_direction"] = round(heading, 1)
                 block["img_direction_ref"] = _ref(gps.get(16)) or "T"
-            stamp = [finite_number(part) for part in gps.get(7) or ()][:2]  # GPSTimeStamp (UTC)
+            stamp = gps.get(7)  # GPSTimeStamp (UTC): hour, minute, second
+            stamp = [finite_number(part) for part in stamp[:2]] if isinstance(stamp, tuple) else []
             if len(stamp) == 2 and None not in stamp:
                 date = re.sub(r"\D", "", str(gps.get(29) or ""))  # GPSDateStamp: 2026:08:02
                 day = f"{date[:4]}-{date[4:6]}-{date[6:]} " if len(date) == 8 else ""

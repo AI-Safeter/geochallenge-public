@@ -36,9 +36,9 @@ def match(plate):
                                "notes": fmt["notes"]})
     out = {"plate": plate, "normalized": normalized,
            "candidates": candidates,
-           "covers": "only " + ", ".join(fmt["country"] for fmt in FORMATS)
+           "covers": "`candidates`: only " + ", ".join(fmt["country"] for fmt in FORMATS)
                      + ": a plate of any other country can fit these formats too",
            "disclaimer": "format heuristics only: confirm with other clues"}
     if not candidates:
-        out["note"] = "no coverage for this region"
+        out["note"] = "none of the formats behind `candidates` fits"
     return out

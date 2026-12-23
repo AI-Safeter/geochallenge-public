@@ -2,6 +2,7 @@
 what may replace it. Offline: fake models and tools, made-up places."""
 import contextlib
 import io
+import itertools
 import json
 import math
 import os
@@ -439,6 +440,20 @@ class TestSearchAroundTheLook(RunCase):
             self.assertEqual(self.solves(), [])
             self.assertEqual("NVIDIA GPU" in final.get("no_search", ""), told)
         self.assertNotIn("no_search", self.agent(Model(self.SURE), max_steps=0))  # quick
+        own = json.dumps({"thought": "t", "command": "solve IMAGE --bbox 48.0,11.5,48.1,11.6"})
+        for bbox, told in (("48.0,11.5,48.11,11.61", False), ("48.2,11.5,48.3,11.6", True)):
+            final = self.agent(Model(self.SURE), brain=(own,), canned={  # by the brain itself
+                "solve": {"verdict": "NONE", "top": None, "bbox": bbox}})
+            self.assertEqual("no_search" in final, told)
+
+    def test_a_search_that_failed_is_told(self):
+        """Else it looks like one that found nothing."""
+        for result, told in (({"error": "request failed after 5 attempts"}, True),
+                             ({"error": "stopped early", "verdict": "LEAD"}, False),
+                             ({"verdict": "NONE"}, False)):
+            final = self.agent(Model(self.SURE), canned={"solve": result})
+            self.assertEqual(final.get("no_search"), "the Street View around the look could not "
+                             "be searched: request failed after 5 attempts" if told else None)
 
     def test_what_is_not_installed_is_told(self):
         self.gpu.return_value = self.lacks.return_value = True  # a GPU, but no setup.sh
@@ -691,6 +706,20 @@ class TestPhotoGps(RunCase):
             Image.new("RGB", (8, 8)).save(path, exif=tags)
             gps = read_exif(path).get("gps") or {}
             self.assertEqual({key: gps[key] for key in ("lat", "lon") if key in gps}, point, refs)
+        nothing = IFDRational(0, 0)  # what a camera writes that sees no satellite
+        for lat, lon, stamp in (((52, 30), (13, 24), None), (52.5, 13.4, None),
+                                ((52, 30, 0, 0), (13, 24, 0, 0), None),
+                                ((nothing,) * 3, (nothing,) * 3, None),
+                                ((52.0, 30.0, 0.0), (13.0, 24.0, 0.0), 14.5)):
+            tags = Image.Exif()
+            tags[0x0110] = "Camera"
+            tags.get_ifd(0x8825).update({1: "N", 2: lat, 3: "E", 4: lon,
+                                         **({7: stamp} if stamp else {})})
+            Image.new("RGB", (8, 8)).save(path, exif=tags)
+            found = read_exif(path)  # the rest is told all the same
+            self.assertEqual((found["size"], found["camera_model"]), ([8, 8], "Camera"))
+            self.assertEqual("lat" in (found.get("gps") or {}), stamp is not None, found)
+            self.assertNotIn("NaN", json.dumps(found))
 
     def test_what_a_phone_writes_beside_the_position(self):
         path, tags = os.path.join(self.tmp, "gps.jpg"), Image.Exif()
@@ -916,7 +945,33 @@ class TestLocateCommand(RunCase):
         elsewhere = self.at(48, 11, "elsewhere.jpg")
         status, sizes, text = self.looked_at(self.image, there, elsewhere)
         self.assertEqual((status, sizes), (1, []))
-        self.assertRegex(text, r"4\d\d km apart.*photos of one place")
+        self.assertRegex(text, r"4\d\d\.\d km apart.*photos of one place")
+        south, north_ = self.at(51.993, 13, "south.jpg"), self.at(52.007, 13, "north.jpg")
+        for photos in itertools.permutations((there, south, north_)):  # 0.8, 0.8 and 1.6 km
+            self.assertIn("1.6 km apart: `locate` takes photos of one place, at most 1 km from "
+                          "each other", self.looked_at(*photos)[2])
+        self.assertEqual(self.looked_at(there, south)[0], 0)
+
+    def test_a_position_nobody_can_read_costs_only_itself(self):
+        tags = Image.Exif()
+        tags.get_ifd(0x8825).update({1: "N", 2: (52, 30), 3: "E", 4: (13, 24)})
+        odd = os.path.join(self.tmp, "odd.jpg")
+        Image.new("RGB", (300, 200)).save(odd, exif=tags)
+        for photos in ((odd,), (self.image, odd)):
+            self.assertIn("LEAD: Fortville, Germany", self.looked_at(*photos)[2])
+
+    def test_a_name_needs_no_table_of_towns(self):  # `pip install .` leaves out data/
+        there = self.at(52, 13, "there.jpg")
+        with mock.patch("geochallenge.util.geonames_cities", side_effect=FileNotFoundError):
+            self.assertIn("LEAD: unnamed place 52.000000,13.000000", self.looked_at(there)[2])
+
+    def test_a_folder_used_again_shows_the_photos_of_this_run(self):
+        other = os.path.join(self.tmp, "other.jpg")
+        Image.new("RGB", (300, 200)).save(other)
+        for photos in ((self.image, other, other), (self.image,)):
+            self.looked_at(*photos, options=("--quick", "--out", self.out))
+            with open(os.path.join(self.out, "answer.html"), encoding="utf-8") as page:
+                self.assertEqual(page.read().count('<img alt="photo '), len(photos))
 
     def test_a_photo_that_cannot_be_read_is_named(self):
         broken = os.path.join(self.tmp, "cut off.jpg")
@@ -927,6 +982,14 @@ class TestLocateCommand(RunCase):
             status, sizes, text = self.looked_at(*photos)
             self.assertEqual((status, sizes), (1, []))
             self.assertRegex(text, "cut off.jpg .*copy it once more")
+        large = os.path.join(self.tmp, "poster.png")
+        Image.new("1", (15000, 12000)).save(large)
+        gone = os.path.join(self.tmp, "gone.jpg")
+        for photo, told in ((large, r"poster\.png: Image size .*save a smaller copy"),
+                            (gone, r"error.: *.\[Errno 2\] No such file[^,]*gone\.jpg")):
+            status, sizes, text = self.looked_at(self.image, photo)
+            self.assertEqual((status, sizes), (1, []))
+            self.assertRegex(text, told)
 
     def test_a_look_that_failed_is_a_failure_to_a_script(self):
         eyes = Model(LLMError("Not logged in"))
@@ -1085,6 +1148,16 @@ class TestPrintedAnswer(unittest.TestCase):
                          no_look="LLM failed at the first look: no such model")
         self.assertIn("no first look: LLM failed at the first look: no such model", text)
         self.assertNotIn("stopped early", text)
+
+    def test_nothing_found_says_why(self):  # who has no answer needs that line most
+        lost, search = "the reply names no place", "the tools are not installed"
+        text = self.text("NONE", None, thought="budget exhausted", no_look=lost, no_search=search)
+        self.assertEqual(text.splitlines()[:3], ["NONE: budget exhausted", search,
+                                                 f"no first look: {lost}"])
+        text = self.text("NONE", None, thought=f"LLM failed: {lost}", no_look=lost)
+        self.assertEqual(text.count(lost), 1)
+        spot = {"lat": 48.2, "lon": 11.6, "name": "Oakford"}
+        self.assertNotIn(search, self.text("CONFIRMED", spot, no_search=search))
 
     def test_the_places_of_the_look(self):
         look_ = self.estimate(("Germany", None, FORTVILLE, 0.4),

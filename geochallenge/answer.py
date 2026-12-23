@@ -96,11 +96,11 @@ def summary(final):
         if away > estimate["uncertainty_km"]:
             problems.append(f"the look at the photo says otherwise: {estimate['name']} +/- "
                             f"{estimate['uncertainty_km']:g} km, {away:,.0f} km from there")
-    if verdict == "LEAD" and final.get("no_search"):
+    if verdict != "CONFIRMED" and final.get("no_search"):
         problems.append(final["no_search"])
     if verdict != "NONE" and failure and failure != lost:
         problems.append(f"stopped early: {final.get('thought') or final['invalid']}")
-    if verdict != "NONE" and lost:
+    if lost and lost not in str(basis):
         problems.append(f"no first look: {lost}")
     return {"verdict": verdict, "name": str(place.get("name") or "unnamed place"),
             "lat": place["lat"] if placed else None, "lon": place["lon"] if placed else None,

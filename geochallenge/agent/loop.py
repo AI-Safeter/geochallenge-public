@@ -603,6 +603,16 @@ def _solve_problem(command, solves_run, clues):
     return None
 
 
+def _searched(result, look):
+    """Did this command go through the tile that holds the look's answer (`solve`)?"""
+    from ..cli import _failed
+    result = unwrap(result)
+    if not look or not isinstance(result, dict) or not result.get("verdict") or _failed(result):
+        return False
+    box = [_number(side) for side in str(result.get("bbox")).split(",")]
+    return len(box) == 4 and None not in box and not _km_to_box(look["lat"], look["lon"], box)
+
+
 VERIFY_VALUED = ("--ref-lat", "--ref-lon", "--ref-pano")
 
 
@@ -1296,8 +1306,8 @@ NAME_LOOKUP_S = 30  # for the address of an answer that has no name
 def reverse_geocoder_cached(lat, lon):
     """Address of a coordinate, disk-cached (one Nominatim request per point)."""
     from ..providers.nominatim import reverse
-    from ..sites import CACHE_ROOT, GeocodeCache
-    cache = GeocodeCache(os.path.join(CACHE_ROOT, "reverse_cache.json"))  # read every call
+    from ..sites import GeocodeCache
+    cache = GeocodeCache("reverse_cache.json")  # read every call
     key = f"{round(float(lat), 4)},{round(float(lon), 4)}"
     hit = cache.get(key)
     if hit is not None:  # a null cached by an older version is a miss
@@ -2246,15 +2256,19 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
                      f"installed: run `bash setup.sh` in {util.setup_place()}")
     elif sure and not gpu.maybe_present():
         no_search = "the Street View around the look was not searched: that needs an NVIDIA GPU"
-    if no_search:
-        if log:
-            log(f"[first look] {no_search}")
     elif sure and not time_refusal("solve", time_left()):
-        run_command(f"solve IMAGE --near={look['lat']:.5f},{look['lon']:.5f} --out OUT/near",
-                    step, phase="derived")
+        from ..cli import _failed
+        found = unwrap(run_command(
+            f"solve IMAGE --near={look['lat']:.5f},{look['lon']:.5f} --out OUT/near", step,
+            phase="derived"))
         if best_record()["verdict"] == "CONFIRMED":  # nothing is left to ask the brain
             final = {**best_record(), "thought": "the Street View around the first look shows "
                                                  "the photo's spot"}
+        elif _failed(found):  # not the same as nothing found
+            no_search = ("the Street View around the look could not be searched: "
+                         f"{found.get('error')}")
+    if no_search and log:
+        log(f"[first look] {no_search}")
 
     def brain_entry(reply, call_s):
         """What one brain call cost: its wall time, its quota waits and the model."""
@@ -2440,6 +2454,8 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
             state["solve_runs"] += 1  # only executed solves count
         state["nudge"] = None
         result = run_command(command, state["step"])
+        if no_search and _searched(result, look):  # the brain did it
+            no_search = None
         if views and (command.split() or [""])[0] == "crop":  # the crop goes with the next call
             try:
                 tokens = shlex.split(_fill_placeholders(command, image, out))
@@ -2462,7 +2478,8 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
         with contextlib.suppress(ToolTimeout), time_limit(NAME_LOOKUP_S):
             place["name"] = reverse_geocoder(place["lat"], place["lon"])
     if place.get("lat") is not None and not place.get("name"):
-        place["name"] = util.town_near(place["lat"], place["lon"])
+        with contextlib.suppress(OSError, ValueError):  # `pip install .` leaves out its table
+            place["name"] = util.town_near(place["lat"], place["lon"])
     final["vision"] = bool(views)
     final["prelude_final"] = state["prelude_final"]
     final["estimate"] = state.get("estimate")

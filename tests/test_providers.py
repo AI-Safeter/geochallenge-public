@@ -32,17 +32,26 @@ class TestTextOutput(unittest.TestCase):
         self.assertEqual(buffer.getvalue().strip(), '{"a":[1,2],"b":"x"}')
 
     def test_a_plate_answer_says_which_countries_it_knows(self):  # an Italian plate fits
-        from geochallenge.clues.plate import FORMATS, match   # the Mercosur format
+        from geochallenge.clues.plate import FORMATS, match
         for text in ("AB 123 CD", "ZZZZ"):
             told = match(text)["covers"]
             for known in FORMATS:
                 self.assertIn(known["country"], told)
         self.assertEqual([row["code"] for row in match("AB 123 CD")["candidates"]], ["AR"])
 
-    def test_plate_and_word_hint_say_no_coverage(self):
-        from geochallenge.clues.plate import match
+    def test_a_plate_answer_tells_its_two_tables_apart(self):
+        """"no coverage" stood beside a ranking that named the right country."""
+        from geochallenge import cli
+        args = cli.build_parser().parse_args(["plate", "AB12 CDE"])
+        told = cli.cmd_plate(args)[0]
+        self.assertEqual((told["candidates"], told["clue_ranking"][0]["country"]),
+                         ([], "United Kingdom"))
+        self.assertIn("`candidates`: only Colombia", told["covers"])
+        self.assertRegex(told["covers"], r"`clue_ranking`: 4\d countries.* spaces and dashes")
+        self.assertEqual(told["note"], "none of the formats behind `candidates` fits")
+
+    def test_word_hint_says_no_coverage(self):
         from geochallenge.clues.vocab import hint
-        self.assertEqual(match("ZZZZ")["note"], "no coverage for this region")
         self.assertEqual(hint("nothing matching")["note"], "no coverage for this region")
 
     def test_commons_helpers(self):
@@ -66,6 +75,15 @@ class TestCli(unittest.TestCase):
         self.assertTrue(build_parser().parse_args(["--json", "exif", "a.jpg"]).json)
         self.assertTrue(build_parser().parse_args(["exif", "a.jpg", "--json"]).json)
         self.assertFalse(build_parser().parse_args(["exif", "a.jpg"]).json)
+
+    def test_the_help_of_a_command_says_what_it_does(self):  # not only how to write it
+        import argparse
+        from geochallenge.cli import build_parser
+        commands = next(action for action in build_parser()._actions
+                        if isinstance(action, argparse._SubParsersAction))
+        for listed in commands._choices_actions:
+            told = " ".join(commands.choices[listed.dest].format_help().split())
+            self.assertIn(" ".join(listed.help.split()), told, listed.dest)
 
 
 if __name__ == "__main__":

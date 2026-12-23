@@ -71,7 +71,14 @@ class TestSetupPatches(unittest.TestCase):
             done = subprocess.run(
                 ["bash", "-c", f'ROOT="$PWD"\n{block}\nsource .cache/env.sh && geochal ocr "a b"'],
                 cwd=folder, capture_output=True, text=True, timeout=20)
-        self.assertEqual((done.stdout, done.stderr), ("<-m><geochallenge><ocr><a b>", ""))
+            self.assertEqual((done.stdout, done.stderr), ("<-m><geochallenge><ocr><a b>", ""))
+            # a terminal that has loaded the file of an older version, where it was an alias
+            done = subprocess.run(
+                ["bash", "--norc", "-i"], cwd=folder, capture_output=True, text=True, timeout=20,
+                input="alias geochal='old -m geochallenge'\n"
+                      "source .cache/env.sh\ngeochal ocr 'a b'\nexit\n",
+                start_new_session=True)
+        self.assertIn("<-m><geochallenge><ocr><a b>", done.stdout, done.stderr)
 
 
 if __name__ == "__main__":
