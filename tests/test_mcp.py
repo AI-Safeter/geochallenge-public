@@ -155,7 +155,9 @@ class TestRun(ServerTest):
                 handle.write("raise SystemExit('ran a file of the user')")
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.folder)
-        self.assertFalse(self.client.call("run", command="word-hint colectivo")["isError"])
+        with mock.patch.dict(os.environ):
+            os.environ.pop("PYTHONPATH", None)  # "." of whoever runs the tests is this folder now
+            self.assertFalse(self.client.call("run", command="word-hint colectivo")["isError"])
 
     def test_only_registered_commands_run(self):
         with mock.patch.object(mcp.subprocess, "Popen", side_effect=AssertionError("started")):
