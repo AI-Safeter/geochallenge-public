@@ -13,7 +13,7 @@ license-files = ["LICENSE", "NOTICE"]
 dependencies = []
 
 [project.optional-dependencies]
-images = ["Pillow"]
+images = ["Pillow", "numpy"]  # all that `locate --quick` needs; numpy only for panoramas
 ocr = ["rapidocr", "onnxruntime"]  # setup.sh builds .cache/venv_ocr with pinned versions
 
 [project.scripts]

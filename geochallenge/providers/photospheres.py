@@ -7,6 +7,7 @@ Route on the response type field (10 = user-contributed), never on id length.
 import json
 import math
 import os
+import statistics
 import time
 
 from ..util import cache_dir, http_bytes
@@ -259,8 +260,7 @@ def panorama_in(path):
     edge going on at its left), without black rows that a download left below it; else None.
     Of 80 Street View panoramas the step from edge to edge was at most 1.45 times the usual step
     between columns, of 300 photos cropped to this shape at least 1.89 times."""
-    import numpy as np
-    from PIL import Image
+    from PIL import Image, ImageChops
     with Image.open(path) as picture:
         width, height = picture.size
         if width < 2000 or not 1.7 < width / height < 2.01:
@@ -271,10 +271,13 @@ def panorama_in(path):
     if below and max(high for _low, high in below.getextrema()) > 12:
         return None
     whole = whole.crop((0, 0, width, rows))
-    small = np.asarray(whole.resize((512, 256), Image.BOX), dtype=float)
-    steps = np.abs(small - np.roll(small, 1, axis=1)).mean(axis=(0, 2))  # the first: over the edge
-    usual = np.median(steps[1:])
-    return whole if usual > 0.1 and steps[0] <= 1.7 * usual else None
+    small = whole.resize((512, 256), Image.BOX)
+    step = ImageChops.difference(small, ImageChops.offset(small, 1, 0)).tobytes()
+    row = 3 * small.width  # the steps to a column from the one before it, for the first the last
+    steps = [sum(sum(step[value::row]) for value in range(start, start + 3))
+             for start in range(0, row, 3)]
+    usual = statistics.median(steps[1:])  # 77: 0.1 for each value of a column, a flat picture
+    return whole if usual > 77 and steps[0] <= 1.7 * usual else None
 
 
 def cut_views(path, pano, out_dir, yaws=8, fov=70.0, pitches=(0.0, 10.0), size=(512, 384)):

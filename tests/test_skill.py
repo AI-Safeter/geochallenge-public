@@ -13,6 +13,7 @@ from geochallenge.cli import build_parser
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL = os.path.join(ROOT, "skills", "geolocate")
+ELSEWHERE = "/opt/homebrew/bin:/usr/local/bin"  # searched by the launcher too
 
 
 def read(*parts):
@@ -113,6 +114,16 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
         self.assertEqual(self.run_it("x", GEOCHALLENGE_CACHE="/mine")[0], [["x"], "/mine"])
         self.assertEqual(sorted(os.listdir(self.root)), ["geochallenge", "skills"])
 
+    def test_programs_are_found_where_their_installers_put_them(self):
+        """Claude Desktop, or `wsl.exe -e`, starts it with the bare search path of the system."""
+        self.python(self.made, "venv", "bin", "python")
+        self.write(os.path.join(self.root, "geochallenge", "cli.py"), "import shutil\n"
+                   "def main():\n    print('\"%s\"' % shutil.which('claude'))\n")
+        for folder, claude in ((self.home, "/.local/bin/claude"), (self.tools, "/claude")):
+            self.write(folder + claude, "")  # the second is on the search path: it comes first
+            self.assertEqual(self.run_it("x")[0], folder + claude)
+
+    @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
     def test_the_small_one_is_built_once(self):
         for name in ("python3", "uv"):  # uv is taken where both are
             with self.subTest(name):
@@ -120,9 +131,10 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
                 self.builder(name)
                 answer, told = self.run_it("ping")
                 self.assertEqual(answer[0], ["ping"], told)  # what it builds with prints elsewhere
-                self.assertRegex(told, rf"(?s){name} .*venv.*(uv )?pip install .*Pillow")
+                self.assertRegex(told, rf"(?s){name} .*venv.*(uv )?pip install .*Pillow numpy")
                 self.assertEqual(self.run_it("ping")[1], "")
 
+    @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
     def test_what_it_cannot_do_is_told(self):
         self.write(os.path.join(self.tools, "python3"), "#!/bin/sh\n"
                    '[ "$2" = -c ] && exit 0\necho no ensurepip >&2; exit 1\n')

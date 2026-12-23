@@ -1,6 +1,7 @@
 """User photospheres: the search, the check against the query photo and its evidence."""
 import json
 import os
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -396,7 +397,8 @@ class TestPanoramaPhoto(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "photo.png")
             Image.fromarray(pixels).save(path)
-            whole = photospheres.panorama_in(path)
+            with mock.patch.dict(sys.modules, {"numpy": None}):  # every photo is asked, and a
+                whole = photospheres.panorama_in(path)           # small install may lack it
             return whole and whole.size
 
     def test_the_edges_meet(self):
