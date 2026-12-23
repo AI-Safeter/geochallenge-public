@@ -20,6 +20,19 @@ class Session:
         self.closed = True
 
 
+# a scan that ends may leave the look-up of its next tile running, past a test's stand-ins
+NO_NETWORK = mock.patch("geochallenge.providers.streetview_web.http_bytes_keepalive",
+                        side_effect=OSError("no network in tests"))
+
+
+def setUpModule():
+    NO_NETWORK.start()
+
+
+def tearDownModule():
+    NO_NETWORK.stop()
+
+
 def fake_pipeline(scores):
     """tilesolve stand-ins: a tile centred near each key latitude gets those VPR scores."""
     def coverage(box, **kwargs):
