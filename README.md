@@ -23,11 +23,12 @@ geochal locate photo.jpg                                  # the same, then it lo
 **How good is it?** On 400 random photos that no version had seen, the quick answer scored 0.884
 of the highest possible GeoGuessr score, on 700 others 0.902. The same model without this package
 scored 0.885 and 0.905: from one photo you get what Claude Sonnet sees in it, not more. The
-package adds
+package adds how sure the answer is (its radius held the true place for 905 of these 1,100
+photos), the tools to test it, and sometimes the exact spot.
 
-- how sure the answer is: its radius held the true place for 905 of these 1,100 photos;
-- more from several photos of one place: 0.936 instead of 0.912;
-- sometimes the exact spot. [All results](#results), with what does not work yet.
+More photos of the place help more: with four views instead of one the score rose from 0.912 to
+0.936. Those were 80 places used in development, and how plain Sonnet does with the four views
+was not measured. [All results](#results), with what does not work yet.
 
 **Not for a running game.** GeoGuessr's [community rules](https://www.geoguessr.com/community-rules)
 forbid "AI or other outside assistance to solve live rounds" and make no exception for playing
@@ -46,8 +47,12 @@ geochal locate photo.jpg --quick
 ```
 
 It needs [Claude Code](https://claude.com/claude-code) installed and signed in: Claude Sonnet
-runs on your own Claude plan (a look costs $0.01-0.03 at API prices). `--llm chat --model MODEL
---base-url URL` uses any OpenAI-compatible vision model instead, `--llm opencode` a free one.
+runs on your own Claude plan. A look costs $0.01-0.03 at API prices. A run without `--quick` asks
+the model again at each of up to 25 steps; `final.json` says what it cost (`brain_cost_usd`).
+
+`--llm chat --model MODEL --base-url URL` uses any OpenAI-compatible vision model instead, with the
+key in the environment variable `OPENAI_API_KEY` or in the one that `--key-env` names; `--llm
+opencode` uses a free model and needs [OpenCode](https://opencode.ai) installed.
 
 It prints the place, the coordinates, a radius, the other places it could be and the clues it
 saw. The run folder holds the same as a page with a map (`answer.html`), a file for map programs
@@ -101,23 +106,23 @@ repository. In `claude_desktop_config.json` or `mcp.json`:
 On Windows with the clone inside WSL: `"command": "wsl.exe", "args": ["-e",
 "/home/YOU/geochallenge-public/skills/geolocate/geochal", "mcp"]`. Options after `--` hold for
 every `locate` it runs: `"args": ["mcp", "--", "--llm", "chat", "--model", "MODEL", "--base-url",
-"URL"]`.
+"URL"]`, and that model's key goes beside `args`: `"env": {"OPENAI_API_KEY": "KEY"}`.
 
 **An agent of your own** with a shell follows [AGENTS.md](AGENTS.md); in a
 [free session](docs/agent.md#free-agent-sessions) the code keeps the log and judges its answer.
 
 ## Install everything
 
-For the exact spot: Linux or WSL2, Python 3.10-3.12, and better an NVIDIA GPU with 8 GB or more
-(one matched pair of photos peaks at about 7.9 GB on an RTX 4060; without it the matcher runs on
-the CPU, much slower). Environments, model weights and caches stay inside the repository, under
-`.cache/`.
+For the exact spot: Linux or WSL2, Python 3.10-3.12, and an NVIDIA GPU with 8 GB or more (one
+matched pair of photos peaks at about 7.9 GB on an RTX 4060). **Without such a GPU `locate` does
+not search the Street View around its answer**, and the tools that compare photos run on the CPU,
+much slower. Environments, model weights and caches stay inside the repository, under `.cache/`.
 
 ```bash
 bash setup.sh                 # main environment + unit tests (~6 GB with torch)
 bash setup.sh --all --models  # + OCR, country, terrain environments, weights (~12 GB more)
 source .cache/env.sh          # then: geochal --help
-python tools/build_clue_tables.py guidebook image_clue   # optional: the GeoGuessr tips
+python3 tools/build_clue_tables.py guidebook image_clue   # optional: the GeoGuessr tips
 ```
 
 On WSL with the repository on a Windows drive (`/mnt/c`, `/mnt/d`), Python reads its
@@ -137,9 +142,10 @@ Several runs can [share one GPU](docs/services.md#sharing-one-gpu-between-runs).
 
 ## The tools
 
-Each is a command of its own, `geochal TOOL ...`, and answers in JSON.
-[docs/commands.md](docs/commands.md) has every option and what each result is worth. After the
-quick start alone, those that read text or compare photos stop at once and say what to install
+Each is a command of its own, `geochal TOOL ...`, and answers in JSON (a few print a table or a map
+unless you add `--json`). [docs/commands.md](docs/commands.md) lists them with their main options
+and what each result is worth; `geochal TOOL --help` has every option. After the quick start alone,
+those that read text or compare photos stop at once and say what to install
 (`ocr`, `ris`, `sites`, `corridor`, `country`, `match`, `verify`, `vpr`, `scan`, `solve`,
 `terrain-locate`, `photospheres` with a photo); the others work.
 
@@ -202,10 +208,11 @@ the code frozen before those 300 photos were drawn.
   points and 100 of OpenStreetView-5M, says the same: 0.902 against 0.905, difference -0.003
   (-0.008 to +0.002). The radius held the true place for 588 of the 700.
 - **Tried in that test and left out**: moving the answer to the best match among 300,000 known
-  Street View places (encoder and index of [NeuroGuessr 2](https://github.com/bednarjosef/neuroguessr-2)).
-  Of the 600 Street View photos 255 instead of 214 were then within 25 km, but the score was only
-  +0.007 above plain Sonnet (-0.002 to +0.015), and photos of other cameras got worse. On photos
-  used in development it had looked like +0.036.
+  Street View places (encoder and index of
+  [NeuroGuessr 2](https://github.com/bednarjosef/neuroguessr-2)). Of the 600 Street View photos
+  255 instead of 214 were then within 25 km, but the score was only +0.007 above plain Sonnet
+  (-0.002 to +0.015), and on the 100 photos of other cameras 0.012 below it (-0.033 to +0.005).
+  On photos used in development it had looked like +0.036.
 
 ### Several photos of one place
 
@@ -217,20 +224,23 @@ to each side, cut from its panorama; 2026-12-23):
 | one view | 0.912 | 6 / 16 / 26 / 67 of 80 | 53 km |
 | four views | 0.936 | 10 / 21 / 37 / 71 of 80 | 30 km |
 
-The gain is +0.023 (95% interval +0.005 to +0.044). It comes from the photos, not from this
-package: a look is one question to Sonnet, which you can ask without it. Enlarged parts of the one
-photo gained nothing (220 photos), nor did asking about it several times.
+The gain is +0.023 (95% interval +0.005 to +0.044). It comes from the photos: a look is one
+question to Sonnet, which you can ask without this package too. Plain Sonnet with the same four
+views was not measured. Enlarged parts of the one photo gained nothing (220 photos), nor did asking
+about it several times.
 
 ### The exact spot
 
-`locate` searches for the exact panorama by itself only when the look is sure, a radius of
-60 km or less: that was 27 of the 300 street photos above and 64 of the 100 Commons photos.
+`locate` searches for the exact panorama by itself only on a computer with an NVIDIA GPU, and only
+when the look is sure, a radius of 60 km or less: that was 27 of the 300 street photos above and
+64 of the 100 Commons photos.
 **How often the search then finds the place on new photos has not been measured.**
 
 On development photos, on which the tools were tuned (73 official Street View frames, 29 of
 them with a sure look), `solve --near` alone, with all its time, gave the following (2026-12-23;
 16 of the 29 searches ran on slightly earlier versions; the later changes would not alter
-their verdicts):
+their verdicts). FOUND is the panorama at the place or a neighbour of it, with its look-alikes ruled
+out, a LEAD a match without that, and NONE no match:
 
 | the place is | photos | FOUND | LEAD | NONE |
 |---|---|---|---|---|
@@ -254,7 +264,7 @@ their verdicts):
   (one of the four LEADs is one only for that reason), and the 20 minutes of a `locate` run
   leave less.
 
-Before `locate` existed, free sessions (`geochal session`) with a Claude Haiku brain ran on
+Before `locate` existed, free sessions (`geochal session`) driven by Claude Haiku ran on
 20 of these photos, one per country: on the first try 4 of 20 ended within 1 km, 7 within
 25 km and 13 within 200 km; the best of up to 6 runs per photo was within 1 km for 9. All
 CONFIRMED answers of the 51 runs were within 4 m of the place.
@@ -292,7 +302,7 @@ View coverage and panorama endpoints): you carry the terms-of-service risk of th
 services you query; `country`, `pano`, `streetview`, `scan` and `solve` all ask the
 Street View endpoints. `ris`, `lens` and `wise` upload the photo (re-encoded without
 EXIF/GPS) to Yandex, Google or the WISE demo on Wikimedia Cloud; unless `--text-only`,
-`agent` sends a pixels-only copy to the brain's model provider. In a free session the
+`agent` sends a pixels-only copy to the model's provider. In a free session the
 outside agent opens the photo itself, so its model provider sees it. Two model weights
 downloaded at run time are non-commercial (StreetCLIP: CC BY-NC; SegFormer-b0: NVIDIA
 research licence).

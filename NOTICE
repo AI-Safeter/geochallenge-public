@@ -25,6 +25,14 @@ Data fetched at run time
 - Wikimedia Commons photos used as references keep their own licences; the
   references `corridor` reports carry licence and author when Commons returns them.
 - Wikidata: CC0. Wikipedia text: CC BY-SA.
+- Elevation, for `render-skyline`, `peaks`, `terrain-locate` and the skylines of `solve`:
+  Copernicus DEM GLO-30 (what is drawn from it is produced using Copernicus WorldDEM-30 (c) DLR
+  e.V. 2010-2014 and (c) Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by
+  the European Union and ESA; all rights reserved) and the Terrain Tiles on AWS (SRTM, 3DEP and
+  GMTED2010 courtesy of the U.S. Geological Survey, ETOPO1 of NOAA, and others:
+  https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+- Street pictures from Panoramax (`street`) and mountain pictures from Camptocamp (`refphotos`)
+  keep the licence that each row of a result names; some of Camptocamp's are non-commercial.
 - Reverse image search (Yandex in a headless browser; Google through the Cloud
   Vision API with your own key, or Lens in your own Chrome when you run it) and
   Street View endpoints are third-party services: their terms apply to you.

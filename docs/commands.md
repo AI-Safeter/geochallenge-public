@@ -43,8 +43,9 @@
 | `agent IMAGE --out DIR` | LLM-driven tool-calling loop over the toolkit (trace + verdict) |
 | `session start IMAGE --out OUT` / `run OUT -- TOOL ARGS` / `wait OUT` / `final OUT --claim JSON` | free session mode: an outside agent runs the tools itself, the code judges its final claim (see [Free agent sessions](agent.md#free-agent-sessions)) |
 
-Add `--json` (globally or per command) to force JSON output; JSON is compact by
-default and `--pretty` indents it.
+The table names the main options; `geochal TOOL --help` lists them all. Add `--json` to a command
+that prints text (`locate`, `session`, `shadow`, `sites`, `wise`, `refsheet`, `footprints`) for
+JSON; JSON is compact by default and `--pretty` indents it.
 
 ## How a match is judged
 
@@ -69,8 +70,8 @@ and `match` have no such check.
 
 ## Design notes
 
-- Every command is non-interactive and returns one JSON document, so agents can
-  chain commands without parsing prose.
+- Every command is non-interactive and, with `--json`, returns one JSON document, so agents can
+  chain commands without parsing prose. The exit code is 1 when a command got nowhere.
 - Images are referenced by path (the matcher commands also take Wikimedia Commons
   URLs, downloaded once; any other URL is an error); visual inspection is left to
   whatever viewer the caller has.
