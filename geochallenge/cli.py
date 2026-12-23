@@ -2031,7 +2031,9 @@ def build_parser():
     p = sub.add_parser("locate", parents=[common],
                        help="where was this photo taken? One command, nobody driving: a "
                             "vision model looks at it, then the agent and its tools try to pin "
-                            "the exact spot")
+                            "the exact spot",
+                       epilog="Not for a GeoGuessr round that is still open: the game's rules "
+                              "forbid outside help, also for who plays alone.")
     p.add_argument("photos", nargs="+", metavar="PHOTO",
                    help="more photos of the same place (other directions, the signs nearby) make "
                         "the look better; a 360 degree panorama is looked at in four views. The "
@@ -2144,12 +2146,39 @@ def upright_args(args):
     return args
 
 
+# the environment of setup.sh without which a command can do nothing
+ENGINES = {**dict.fromkeys(("match", "vpr", "verify", "scan", "solve", "sites", "corridor"), "venv"),
+           "country": "venv_vlm", "terrain-locate": "venv_geo"}
+
+
+def _needs_setup(command, option, missing):
+    from . import util
+    return RuntimeError(f"{command} needs the full installation: run `bash setup.sh{option}` in "
+                        f"{util.PROJECT_ROOT} ({missing})")
+
+
+def _check_engine(args):
+    """Say at once what this installation lacks, not after the downloads a command begins with."""
+    from . import util
+    name = ENGINES.get(args.command)
+    if args.command == "photospheres" and args.image:  # to compare them with the photo
+        name = "venv"
+    if name == "venv" and os.environ.get("GEOCHAL_AUTO_INSTALL") == "1":
+        return  # the matcher then builds it on first use
+    if name and not os.path.exists(util.venv_bin(name)):
+        raise _needs_setup(args.command, "" if name == "venv" else " --all", f"no .cache/{name}")
+
+
 def call(args):
     """(result, text) of a parsed command, with a warning when a place lookup got no answer
     (util.no_answer): `geocode-name` then said "0 hits", as if the place did not exist."""
     from . import util
+    _check_engine(args)
     before = len(util.unanswered)
-    obj, text = args.func(args)
+    try:
+        obj, text = args.func(args)
+    except ModuleNotFoundError as exc:
+        raise _needs_setup(args.command, "", exc) from exc
     services = ", ".join(sorted(set(util.unanswered[before:])))
     if services and isinstance(obj, dict):
         warning = (f"no answer from {services}: a place not found here may exist, and others "

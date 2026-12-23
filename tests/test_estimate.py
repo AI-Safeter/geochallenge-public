@@ -433,6 +433,7 @@ class TestSearchAroundTheLook(RunCase):
             return {"verdict": "NONE"}
         with mock.patch("geochallenge.tilesolve.run", tile_solve), \
                 mock.patch("geochallenge.clues.deepmatch.MatchSession"), \
+                mock.patch.object(cli, "_check_engine"), \
                 contextlib.redirect_stdout(io.StringIO()):
             command = ["solve", self.image, "--near=48.1,11.6", "--out", self.out]
             for limit, expected in ((None, cli.SOLVE_BUDGET_S), (5000, cli.SOLVE_BUDGET_S),
@@ -446,6 +447,7 @@ class TestSearchAroundTheLook(RunCase):
     def test_a_box_is_searched_as_it_was_given(self):
         with mock.patch("geochallenge.tilesolve.run", return_value={"verdict": "NONE"}) as run, \
                 mock.patch("geochallenge.clues.deepmatch.MatchSession"), \
+                mock.patch.object(cli, "_check_engine"), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["solve", self.image, "--bbox=48.04,11.54,48.16,11.66",
                                        "--out", self.out]), 0)
@@ -778,6 +780,11 @@ class TestLocateCommand(RunCase):
             status = cli.main([command, self.image, *options])
         models = [call.args[0][call.args[0].index("--model") + 1] for call in run.call_args_list]
         return status, models, printed.getvalue()
+
+    def test_its_help_says_what_it_is_not_for(self):
+        with contextlib.redirect_stdout(io.StringIO()) as shown, self.assertRaises(SystemExit):
+            cli.main(["locate", "--help"])
+        self.assertIn("still open", shown.getvalue())
 
     def test_quick_asks_sonnet_once_and_prints_the_place(self):
         status, models, text = self.locate("--quick")

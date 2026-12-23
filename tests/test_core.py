@@ -1,3 +1,4 @@
+import contextlib
 import importlib
 import io
 import json
@@ -11,6 +12,7 @@ import unittest
 from datetime import datetime
 from unittest import mock
 
+from geochallenge import cli, util
 from geochallenge.solar import shadow_search, solar_position
 from geochallenge.util import (CACHE_ROOT, DATA_ROOT, PROJECT_ROOT, cache_dir, haversine_km,
                                thread_count, thread_env)
@@ -106,6 +108,55 @@ class TestCacheRoots(unittest.TestCase):
         cache = os.path.join(PROJECT_ROOT, ".cache") + os.sep
         for path in (crestline.MAPS, crestline.XDG, crestline.HF):
             self.assertTrue(path.startswith(cache), path)
+
+
+class TestSmallInstallation(unittest.TestCase):
+    """After the quick start alone there is no matcher, no country model and no terrain engine."""
+
+    def told(self, *words, **environment):
+        printed = io.StringIO()
+        with tempfile.TemporaryDirectory() as empty, \
+                mock.patch.object(util, "CACHE_ROOT", empty), \
+                mock.patch.dict(os.environ, environment), \
+                contextlib.redirect_stdout(printed):
+            status = cli.main(list(words))
+        return status, json.loads(printed.getvalue()).get("error", "")
+
+    def test_a_command_says_what_it_lacks_before_it_does_anything(self):
+        for words, setup in (
+                (["scan", "a.jpg", "--cell", "48,11"], "`bash setup.sh`"),
+                (["solve", "a.jpg", "--near", "48,11", "--out", "o"], "`bash setup.sh`"),
+                (["photospheres", "a.jpg", "--lat", "48", "--lon", "11", "--out", "o"],
+                 "`bash setup.sh`"),
+                (["country", "a.jpg"], "`bash setup.sh --all`"),
+                (["terrain-locate", "a.jpg", "--bbox", "46,8,46.1,8.1"], "`bash setup.sh --all`")):
+            with self.subTest(words[0]):
+                status, error = self.told(*words)
+                self.assertEqual(status, 1)
+                self.assertIn(f"{words[0]} needs", error)
+                self.assertIn(setup, error)
+
+    def test_a_library_that_is_missing_is_named_with_the_way_to_get_it(self):
+        def search(args):
+            import playwright.sync_api  # noqa: F401
+        with mock.patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}), \
+                mock.patch.object(cli, "cmd_ris", search):
+            status, error = self.told("ris", "a.jpg")
+        self.assertEqual(status, 1)
+        self.assertIn("playwright", error)
+        self.assertIn("`bash setup.sh`", error)
+
+    def test_a_library_got_another_way_is_enough(self):  # pip install playwright, no setup.sh
+        with mock.patch.object(cli, "cmd_ris", return_value=({"rows": []}, None)):
+            self.assertEqual(self.told("ris", "a.jpg"), (0, ""))
+
+    def test_the_others_work(self):
+        self.assertEqual(self.told("plate", "AB123CD"), (0, ""))
+        with mock.patch("geochallenge.providers.photospheres.find", return_value=([], 0)):
+            self.assertNotIn("needs", self.told("photospheres", "--lat", "48", "--lon", "11")[1])
+
+    def test_a_matcher_that_builds_itself_on_first_use_is_let_through(self):
+        self.assertNotIn("needs", self.told("vpr", "a.jpg", "b.jpg", GEOCHAL_AUTO_INSTALL="1")[1])
 
 
 class TestOldestPython(unittest.TestCase):
