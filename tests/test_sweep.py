@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -117,6 +119,24 @@ class TestCliCommands(unittest.TestCase):
         solve = parser.parse_args(["solve", "q.jpg", "--bbox", "-22.5,-60.9,-22.4,-60.8",
                                    "--out", "o"])
         self.assertEqual(solve.bbox, "-22.5,-60.9,-22.4,-60.8")
+
+    def test_look_finds_the_official_panorama_behind_a_visitors_own(self):
+        none = {"found": False, "panoid": None, "lat": 1.0, "lon": 2.0}
+        official = {"found": True, "panoid": "A" * 22, "lat": 1.0, "lon": 2.0, "neighbours": [9]}
+        args = build_parser().parse_args(["look", "--lat", "1", "--lon", "2", "--yaw", "0,90",
+                                          "--out", "shots/x"])
+        with mock.patch.object(streetview_web, "find", return_value=none), \
+                mock.patch.object(streetview_web, "find_official") as asked, \
+                mock.patch.object(streetview_web, "thumb", return_value={}):
+            asked.return_value = official
+            told = args.func(args)[0]
+            self.assertEqual((told["panoid"], len(told["files"])), ("A" * 22, 2))
+            self.assertNotIn("neighbours", told)
+            asked.return_value = {**none, "lat": None, "lon": None}
+            with contextlib.redirect_stdout(io.StringIO()) as printed, \
+                    self.assertRaises(SystemExit):
+                args.func(args)
+            self.assertIn("no Street View panorama within 50 m", printed.getvalue())
 
 
 if __name__ == "__main__":

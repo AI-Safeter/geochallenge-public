@@ -15,7 +15,7 @@
 | `wikipedia --lat --lon` | Wikipedia articles near a point (bearing, summary) |
 | `pano --lat --lon [--radius 50]` | the nearest official Street View panorama within the radius (user photospheres are not counted); none is an answer (`found: false`), not an error |
 | `streetview --lat --lon \| --panoid ID --out DIR [--yaw 0,90,180,270]` | save the official panorama's views at a point (or a `scan` `top_pano` / `solve` row) to compare with the photo by eye: a look, never evidence |
-| `look --lat --lon --yaw Y[,Y...] --out PREFIX` | download Street View views at compass headings (nearest panorama of any kind) |
+| `look --lat --lon --yaw Y[,Y...] --out PREFIX` | download Street View views at compass headings (the nearest panorama; where that is a visitor's own, the nearest official one) |
 | `match QUERY IMG...` | scored visual match (MegaLoc VPR + RoMa dense, LoFTR/SIFT fallback) |
 | `vpr QUERY IMAGES...` | rank images by MegaLoc place-recognition similarity |
 | `verify QUERY REF [--ref-lat --ref-lon]` | structure-aware same-place verification (`match`, `vpr` and `verify` also take Wikimedia Commons image URLs) |

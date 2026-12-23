@@ -176,7 +176,7 @@ export GEOCHAL_THREADS=$THREADS OMP_NUM_THREADS=$THREADS MKL_NUM_THREADS=$THREAD
 export GEOCHAL_GPU_MIN_FREE_GB=$GPU_MIN_FREE_GB
 export PLAYWRIGHT_BROWSERS_PATH="$ROOT/.cache/ms-playwright"
 export PYTHONPATH="$ROOT"
-alias geochal="$ROOT/.cache/venv/bin/python -m geochallenge"
+geochal() { "$ROOT/.cache/venv/bin/python" -m geochallenge "\$@"; }
 ENV
 
 echo "[test] unit tests (no GPU, no network)"

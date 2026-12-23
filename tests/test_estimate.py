@@ -904,7 +904,7 @@ class TestLocateCommand(RunCase):
         for photos in ((broken,), (self.image, broken)):
             status, sizes, text = self.looked_at(*photos)
             self.assertEqual((status, sizes), (1, []))
-            self.assertRegex(text, "cut off.jpg .*truncated")
+            self.assertRegex(text, "cut off.jpg .*copy it once more")
 
     def test_a_look_that_failed_is_a_failure_to_a_script(self):
         eyes = Model(LLMError("Not logged in"))

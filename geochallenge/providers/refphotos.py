@@ -6,7 +6,8 @@ import time
 
 from . import commons
 from .. import util
-from ..util import bearing_deg, distance_m, get_json, http_bytes, with_params, write_upright
+from ..util import (Progress, bearing_deg, distance_m, get_json, http_bytes, with_params,
+                    write_json_atomic, write_upright)
 
 C2C_API = "https://api.camptocamp.org/images"
 
@@ -126,13 +127,18 @@ def refphotos(lat, lon, radius_m=2000, sources=("commons", "camptocamp"), limit=
     rows.sort(key=lambda row: row["distance_m"])
     if out:
         os.makedirs(out, exist_ok=True)
+        listed = os.path.join(out, "refphotos.json")
         for index, row in enumerate(rows):
-            name = f"{row['source']}_{index:03d}.jpg"
-            path = os.path.join(out, name)
+            row["file"] = os.path.join(out, f"{row['source']}_{index:03d}.jpg")
+        write_json_atomic(listed, rows)  # a download that is stopped leaves places and licences
+        progress = Progress(len(rows), "photos", every=10)
+        for row in rows:
             try:
                 time.sleep(0.5)
-                write_upright(path, http_bytes(row["url"], timeout=60, retries=2))
-                row["file"] = path
+                write_upright(row["file"], http_bytes(row["url"], timeout=60, retries=2))
             except Exception as exc:  # dead links are normal
+                del row["file"]
                 row["download_error"] = str(exc)[:80]
+            progress.tick()
+        write_json_atomic(listed, rows)
     return rows

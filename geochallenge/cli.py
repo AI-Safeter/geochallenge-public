@@ -25,13 +25,24 @@ def cmd_ocr(args):
 def cmd_crop(args):
     from PIL import Image
     image = Image.open(args.image)
-    x0, y0, x1, y1 = (int(value) for value in args.box.split(","))
+    try:
+        x0, y0, x1, y1 = (int(value) for value in args.box.split(","))
+        inside = 0 < x1 > x0 < image.width and 0 < y1 > y0 < image.height
+    except ValueError:
+        inside = False
+    if not inside:
+        return {"error": "--box takes four whole numbers of pixels, left,top,right,bottom, inside "
+                         f"the photo ({image.width} x {image.height}), not {args.box}"}, None
     cropped = image.crop((x0, y0, x1, y1))
     width, height = cropped.size
     resized = cropped.resize((width * args.scale, height * args.scale), Image.LANCZOS)
-    if resized.mode not in ("RGB", "L") and args.output.lower().endswith((".jpg", ".jpeg")):
-        resized = resized.convert("RGB")  # an RGBA/P PNG crop saved as JPEG
-    resized.save(args.output)
+    if resized.mode == "CMYK" or (resized.mode not in ("RGB", "L")
+                                  and args.output.lower().endswith((".jpg", ".jpeg"))):
+        resized = resized.convert("RGB")  # a CMYK JPEG as PNG, an RGBA/P PNG as JPEG
+    try:
+        resized.save(args.output)
+    except (KeyError, ValueError):  # a kind of picture that Pillow does not write
+        return {"error": f"cannot write {args.output}: let its name end in .jpg or .png"}, None
     return {"output": args.output, "source": args.image, "box": [x0, y0, x1, y1],
             "scale": args.scale, "size": list(resized.size)}, None
 
@@ -122,12 +133,16 @@ def cmd_streetview(args):
 
 
 def cmd_look(args):
-    from .providers.streetview_web import find, thumb
+    from .providers.streetview_web import find, find_official, thumb
     from .sweep import VIEW_SIZE
     meta = find(args.lat, args.lon, radius=args.radius)
+    if not meta.get("panoid"):  # a visitor's own panorama hides an official one farther away
+        meta = find_official(args.lat, args.lon, radius=args.radius)
+        meta.pop("neighbours", None)
     files = []
     if not meta.get("panoid"):
-        emit({**meta, "found": False, "files": []},
+        emit({**meta, "found": False, "files": [],
+              "note": f"no Street View panorama within {args.radius} m"},
              as_json=getattr(args, "json", False))
         raise SystemExit(1)
     for yaw in [part.strip() for part in args.yaw.split(",") if part.strip()]:
@@ -1847,8 +1862,9 @@ def build_parser():
     p.add_argument("--lon", type=float, required=True)
     p.add_argument("--radius-m", type=float, default=2000.0)
     p.add_argument("--sources", help="commons,camptocamp")
-    p.add_argument("--limit", type=int, default=100)
-    p.add_argument("--out", help="download the images here")
+    p.add_argument("--limit", type=int, default=100,
+                   help="photos at most (default 100; with --out about 2 s each)")
+    p.add_argument("--out", help="download the images here, with their list (refphotos.json)")
     p.set_defaults(func=cmd_refphotos)
 
     p = sub.add_parser("terrain-locate", parents=[common],

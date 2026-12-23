@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -78,6 +80,32 @@ class TestBusyCommons(unittest.TestCase):
                     mock.patch.object(commons.time, "sleep") as slept:
                 search()
             self.assertEqual((asked.call_count, slept.call_count), (1, 0))
+
+    def test_a_download_that_is_stopped_leaves_its_list(self):
+        rows = [{"source": "commons", "url": f"https://example.org/{number}.jpg", "lat": 48.1,
+                 "lon": 11.6, "distance_m": number, "licence": "CC0"} for number in range(3)]
+        listed = []
+
+        def get(url, **_options):
+            with open(os.path.join(folder, "refphotos.json"), encoding="utf-8") as handle:
+                listed.append(json.load(handle))
+            if url.endswith("1.jpg"):
+                raise OSError("gone")
+            return b"a picture"
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(refphotos, "commons_near", return_value=rows), \
+                mock.patch.object(refphotos, "http_bytes", get), \
+                mock.patch.object(refphotos.time, "sleep"), \
+                contextlib.redirect_stderr(io.StringIO()) as noted:
+            refphotos.refphotos(48.1, 11.6, sources=("commons",), out=folder)
+            with open(os.path.join(folder, "refphotos.json"), encoding="utf-8") as handle:
+                after = json.load(handle)
+        self.assertEqual([[row["licence"] for row in rows] for rows in listed], [["CC0"] * 3] * 3)
+        self.assertEqual([os.path.basename(row["file"]) for row in listed[0]],
+                         ["commons_000.jpg", "commons_001.jpg", "commons_002.jpg"])
+        self.assertEqual([("file" in row, "download_error" in row) for row in after],
+                         [(True, False), (False, True), (True, False)])
+        self.assertIn("3/3", noted.getvalue())
 
     def test_what_came_before_is_kept(self):
         busy = [self.BUSY] * (1 + len(commons.API_RETRY_DELAYS))

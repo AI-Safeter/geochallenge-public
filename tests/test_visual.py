@@ -495,6 +495,23 @@ class TestCliAndRegistry(unittest.TestCase):
                     files.observe(command.split(), shape)
             self.assertEqual(files.references, {})  # no tile becomes a recorded reference
 
+    def test_crop_says_what_is_wrong_with_its_box_or_its_file_name(self):
+        from geochallenge.cli import build_parser
+        with tempfile.TemporaryDirectory() as tmp:
+            photo = os.path.join(tmp, "print.jpg")  # as a scanner or a print shop saves it
+            Image.new("CMYK", (60, 40), (0, 200, 200, 0)).save(photo)
+
+            def crop(box, name="part.png"):
+                args = build_parser().parse_args(
+                    ["crop", photo, "--box", box, "--output", os.path.join(tmp, name)])
+                return args.func(args)[0]
+            for box in ("1,2,3", "a,b,c,d", "0.1,0.1,0.5,0.5", "60,0,90,40", "9,9,9,20"):
+                self.assertRegex(crop(box)["error"], "--box.*left,top,right,bottom.*60 x 40", box)
+            self.assertRegex(crop("0,0,9,9", "part.heic")["error"], "part.heic.*.jpg or .png")
+            self.assertNotIn("error", crop("0,0,30,40"))
+            with Image.open(os.path.join(tmp, "part.png")) as part:
+                self.assertGreater(part.convert("RGB").getpixel((5, 5))[0], 200)  # still red
+
     def test_cli_reports_errors_as_results(self):
         from geochallenge.cli import build_parser
         args = build_parser().parse_args(["footprints", "--at", "52,5", "--radius", "900"])

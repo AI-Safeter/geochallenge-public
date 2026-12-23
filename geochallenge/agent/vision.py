@@ -132,8 +132,9 @@ class BrainViews:
                 copy = clean_copy(path, os.path.join(out, name))
             except Exception as exc:  # before any tool or brain call: no half-seeing run
                 hint = ("pip install Pillow" if isinstance(exc, ImportError) else
+                        "it is cut off, copy it once more" if "truncated" in str(exc) else
                         "only `agent --text-only` runs without")
-                raise RuntimeError(f"cannot show {path} to the brain ({type(exc).__name__}: "
+                raise RuntimeError(f"cannot show {path} to the model ({type(exc).__name__}: "
                                    f"{exc}); {hint}") from exc
             if number == 1:
                 self.view = copy

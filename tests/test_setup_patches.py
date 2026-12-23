@@ -7,6 +7,8 @@ These tests read the installed source as text - no torch import.
 """
 import glob
 import os
+import subprocess
+import tempfile
 import unittest
 
 from geochallenge.util import PROJECT_ROOT
@@ -53,6 +55,23 @@ class TestSetupPatches(unittest.TestCase):
         self.assertIn("setup/patches/romatch-0.1.2-autocast-repr.patch", setup)
         self.assertIn("[patch] romatch autocast repr:", setup)
         self.assertIn("already applied", setup)
+
+    def test_geochal_is_known_on_the_line_that_sources_the_environment(self):
+        # an alias, as it was, holds from the next line on, and never in a script
+        with open(SETUP, encoding="utf-8") as fh:
+            setup = fh.read()
+        start = setup.index("cat > .cache/env.sh <<ENV")
+        block = setup[start:setup.index("\nENV\n", start) + 5]
+        with tempfile.TemporaryDirectory(prefix="a folder ") as folder:
+            python = os.path.join(folder, ".cache", "venv", "bin", "python")
+            os.makedirs(os.path.dirname(python))
+            with open(python, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\nprintf "<%s>" "$@"\n')
+            os.chmod(python, 0o755)
+            done = subprocess.run(
+                ["bash", "-c", f'ROOT="$PWD"\n{block}\nsource .cache/env.sh && geochal ocr "a b"'],
+                cwd=folder, capture_output=True, text=True, timeout=20)
+        self.assertEqual((done.stdout, done.stderr), ("<-m><geochallenge><ocr><a b>", ""))
 
 
 if __name__ == "__main__":
