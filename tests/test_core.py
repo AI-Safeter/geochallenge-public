@@ -15,8 +15,9 @@ import warnings
 from datetime import datetime
 from unittest import mock
 
-from PIL import Image, features
+from PIL import Image, PngImagePlugin, features
 
+from agent_helpers import text_for_numbers
 from geochallenge import cli, util
 from geochallenge.solar import shadow_search, solar_position
 from geochallenge.util import (CACHE_ROOT, DATA_ROOT, PROJECT_ROOT, cache_dir, haversine_km,
@@ -329,13 +330,15 @@ class TestHeic(unittest.TestCase):
         self.assertRegex(told["error"], "my phone.heic is cut off")
 
     def test_the_preview_in_a_photo_replaces_no_file(self):
-        for name, status in ((b"a", 0), (b"b", 1)):
+        for name in (b"a", b"b"):
             photo = os.path.join(self.folder, f"{name.decode()}.jpg")
             Image.new("RGB", (8, 8)).save(photo)
             with open(photo, "ab") as handle:
                 handle.write(b"\xff\xd8\xff preview of " + name + b"\xff\xd9")
-            ended, told = self.run_it("exif", photo, "--out", self.folder)
-            self.assertEqual(ended, status, told)
+            status, told = self.run_it("exif", photo, "--out", self.folder)
+            self.assertEqual((status, told["size"]), (0, [8, 8]))  # the facts are told each time
+            self.assertEqual("preview" in told, name == b"a", told)
+            self.assertEqual("preview.jpg" in told.get("preview_error", ""), name == b"b", told)
             with open(os.path.join(self.folder, "preview.jpg"), "rb") as handle:
                 self.assertIn(b"preview of a", handle.read())
 
@@ -742,6 +745,23 @@ class TestRotationAndAuxFixes(unittest.TestCase):
                 self.assertEqual(image.size, (30, 40))
             self.assertFalse([n for n in os.listdir(os.path.join(tmp, "upright"))
                               if n.endswith(".part")])
+
+    def test_upright_copy_survives_a_value_of_the_wrong_type(self):
+        from geochallenge import util
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache(tmp)
+            tags = Image.Exif()
+            tags[0x0112] = 6
+            tags.get_ifd(0x8769)[0xA405] = 26
+            tags.get_ifd(0x8825).update({7: (14.0, 5.0, 9.0)})
+            block, magick = text_for_numbers(tags), PngImagePlugin.PngInfo()  # ImageMagick's way
+            magick.add_text("Raw profile type exif", f"\nexif\n{len(block)}\n{block.hex()}")
+            for name, given in (("odd.jpg", {"exif": block}), ("odd.png", {"exif": block}),
+                                ("magick.png", {"pnginfo": magick})):
+                original = os.path.join(tmp, name)
+                Image.new("RGB", (40, 30)).save(original, **given)
+                with Image.open(util.upright_path(original)) as image:
+                    self.assertEqual(image.size, (30, 40))
 
     def test_invalid_orientation_is_left_alone(self):
         import tempfile

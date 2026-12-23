@@ -1,5 +1,7 @@
 """The agent skill: its launcher, and that what SKILL.md and the plugin files say is true."""
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -168,10 +170,16 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
                     answer, told = self.run_it("locate", "--quick", "a b.jpg", *given)
                     self.assertEqual(answer, 2)
                     self.assertIn(f"geochal locate PHOTO --quick {given[0]}", told)
+                    with self.assertRaises(SystemExit), \
+                            contextlib.redirect_stderr(io.StringIO()):  # nor is it a hint
+                        build_parser().parse_args(["locate", "--quick", "a.jpg", "--hint", *given])
         for words in (["locate", "--quick", "a b.jpg", "c.jpg", "--hint", "x y", "--json"],
                       ["locate", "--quick", "a.jpg", "--hint=x"],
+                      ["locate", "--quick", "a.jpg", "--hint", "-10 degrees, a lake", "--json"],
                       ["locate", "a.jpg", "--quick", "--llm", "chat"]):  # no rule fits: is asked
             self.assertEqual(self.run_it(*words)[0][0], words)
+        answer, told = self.run_it("locate", "--quick", "a.jpg", "--hint", "-10 C", "--llm", "chat")
+        self.assertEqual((answer, "no --llm" in told), (2, True))
 
     def test_a_crop_replaces_no_file(self):
         """Nor would anybody be asked before it."""
@@ -189,6 +197,11 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
                 answer, told = crop(path)
                 self.assertEqual(answer, 2)
                 self.assertIn("new file", told)
+        os.mkdir(os.path.join(self.here, "crop"))  # a folder is no file that it could replace
+        self.assertEqual(crop("crop/new.png")[0][0][0], "crop")
+        photo = os.path.join(self.home, "pipe")  # cat photo.jpg | geochal crop /dev/stdin ...
+        os.mkfifo(photo)
+        self.assertEqual((crop(taken)[0], crop(new)[0][0][0]), (2, "crop"))
 
     def test_a_link_leads_to_the_repository(self):
         """People link a skill into ~/.claude/skills, or a program into ~/.local/bin."""
@@ -255,8 +268,9 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
     def test_two_first_calls_at_once_both_work(self):
         self.slow_builder()  # an agent often sends its first calls together
         os.remove(os.path.join(self.tools, "rm"))  # one that takes its time: whoever looks
-        self.write(os.path.join(self.tools, "rm"),  # before it and moves after it, collides
-                   f'#!/bin/sh\nsleep 0.4\nexec {shutil.which("rm", path=SYSTEM)} "$@"\n')
+        removed = os.path.join(self.home, "removed")  # before it and moves after it, collides
+        self.write(os.path.join(self.tools, "rm"), f'#!/bin/sh\necho "$@" >> {removed}\n'
+                   f'sleep 0.4\nexec {shutil.which("rm", path=SYSTEM)} "$@"\n')
         first = self.start("one", WHO="first")
         time.sleep(0.2)
         second = self.start("two", WHO="second")
@@ -268,12 +282,17 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
                          ["bin", "id", "ready", "who"])  # no second one inside it
         with open(os.path.join(self.made, "venv", "who")) as handle:
             self.assertEqual(handle.read(), "first\n")  # nobody took it from the first call
+        with open(removed) as handle:  # nor would have, a moment later
+            self.assertRegex(handle.read(), rf"^(-rf {self.made}/venv\.\d+\n)+$")
 
     @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
     def test_one_that_no_longer_works_is_built_anew(self):
         self.write(os.path.join(self.made, "venv", "bin", "python"), "#!/bin/sh\nexit 1\n")
         self.builder("python3")  # the system's Python was replaced since then
         self.assertEqual(self.run_it("x")[0][0], ["x"])
+        shutil.rmtree(os.path.join(self.made, "venv"))
+        os.symlink(os.path.join(self.home, "gone"), os.path.join(self.made, "venv"))
+        self.assertEqual(self.run_it("x")[0][0], ["x"])  # nor one that lay on another disk
         self.assertEqual(os.listdir(self.made), ["venv"])
 
     @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")

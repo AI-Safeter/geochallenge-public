@@ -15,7 +15,10 @@ def cmd_exif(args):
     from .clues.exif import extract_preview, read
     result = read(args.image)
     if getattr(args, "out", None):
-        result["preview"] = extract_preview(args.image, args.out)
+        try:
+            result["preview"] = extract_preview(args.image, args.out)
+        except OSError as exc:  # it replaces no file; the facts are told all the same
+            result["preview_error"] = str(exc)
     return result, None
 
 
@@ -1085,8 +1088,8 @@ def _pictures(photos, out):
     OUT/photos), the first of which keeps the position the camera wrote into the panorama."""
     from PIL import Image
     from .agent.vision import PHOTOS_DIR
+    from .clues.exif import read
     from .providers.photospheres import cut_views, panorama_in
-    from .util import exif_of
     pictures = []
     for number, photo in enumerate(photos, 1):
         panorama = panorama_in(photo)
@@ -1100,11 +1103,12 @@ def _pictures(photos, out):
         views = [view["file"] for view in cut_views(
             os.path.join(folder, name + ".png"), {"id": name}, folder, yaws=4, fov=90.0,
             pitches=(0.0,), size=(1120, 840))]
-        with Image.open(photo) as whole, Image.open(views[0]) as view:
-            position = dict(exif_of(whole).get_ifd(0x8825))  # the GPS block
-            if position:
-                tags = Image.Exif()
-                tags[0x8825] = position
+        spot = read(photo).get("gps") or {}
+        if "lat" in spot and "lon" in spot:
+            tags = Image.Exif()
+            tags.get_ifd(0x8825).update({1: "NS"[spot["lat"] < 0], 2: (abs(spot["lat"]), 0, 0),
+                                         3: "EW"[spot["lon"] < 0], 4: (abs(spot["lon"]), 0, 0)})
+            with Image.open(views[0]) as view:
                 view.load()
                 view.save(views[0], quality=92, exif=tags)
         pictures += views
@@ -1193,12 +1197,12 @@ def cmd_coverage(args):
 
 
 def cmd_plate(args):
-    from .clues.countries import clues_to_countries, table
+    from .clues.countries import clues_to_countries, plate_countries
     from .clues.plate import match
     result = match(args.plate)
     result["clue_ranking"] = clues_to_countries(
         [["plate_format", args.plate]])["ranking"][:5]
-    result["covers"] += (f". `clue_ranking`: {len(table('plate.json'))} countries, by their usual "
+    result["covers"] += (f". `clue_ranking`: only {', '.join(plate_countries())}, by the usual "
                          "format as it is written, with its spaces and dashes")
     return result, None
 
@@ -1268,14 +1272,15 @@ def _lens_lower_half(image, out, wait):
     rooftop 870 m off; the lower half's titles named the block 165 m from the spot. Its
     single words geocode badly (a village abroad, another continent): no places, the
     brain geocodes a title's place itself."""
-    from PIL import Image, ImageOps
+    from PIL import Image
     from .providers.ris_lens import search
+    from .util import upright
     folder = os.path.join(out, "lower_half")
     crop = os.path.join(folder, "lower_half.jpg")
     try:
         os.makedirs(folder, exist_ok=True)
         with Image.open(image) as photo:
-            photo = ImageOps.exif_transpose(photo).convert("RGB")
+            photo = upright(photo).convert("RGB")
             photo.crop((0, photo.height // 2, photo.width, photo.height)).save(crop, quality=95)
         found = search(crop, folder, wait=wait)
     except Exception as exc:  # the photo's own results stand without it
@@ -1963,8 +1968,8 @@ def build_parser():
     p.set_defaults(func=cmd_coverage)
 
     p = sub.add_parser("plate", parents=[common],
-                       help="which countries a licence-plate format fits: nine of South America "
-                            "in detail, 43 of the world by their usual format")
+                       help="which countries a licence-plate format fits: nine of South America, "
+                            "and the usual format of six in Europe")
     p.add_argument("plate")
     p.set_defaults(func=cmd_plate)
 

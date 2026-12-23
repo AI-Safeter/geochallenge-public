@@ -60,7 +60,7 @@ the answer is worth more than three that do.
 "${CLAUDE_SKILL_DIR}/geochal" crop photo.jpg --box 780,430,1140,590 --output sign.png   # enlarge a part (left,top,right,bottom) into a new file, open it
 "${CLAUDE_SKILL_DIR}/geochal" geocode-name "Dam, Amsterdam"   # a name on a sign, a street with its town
 "${CLAUDE_SKILL_DIR}/geochal" clues-to-countries --fact phone=+62 --fact street_word=jalan   # --help names the other kinds
-"${CLAUDE_SKILL_DIR}/geochal" plate "ABC1D23"   # South America in detail, 43 countries roughly
+"${CLAUDE_SKILL_DIR}/geochal" plate "ABC1D23"   # nine countries of South America, six of Europe
 "${CLAUDE_SKILL_DIR}/geochal" osm --lat 52.3731 --lon 4.8926 --radius 300 --tag amenity=cafe
 "${CLAUDE_SKILL_DIR}/geochal" pano --lat 52.3731 --lon 4.8926 --radius 200   # is there Street View?
 "${CLAUDE_SKILL_DIR}/geochal" streetview --lat 52.3731 --lon 4.8926 --out views   # its pictures: open them and compare

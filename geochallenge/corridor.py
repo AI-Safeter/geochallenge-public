@@ -383,12 +383,12 @@ def _download(url, path):
     if os.path.exists(path):
         return path
     import io
-    from PIL import Image, ImageOps
+    from PIL import Image
     data = util.polite_get(url, min_interval=0.1, timeout=60)
     with Image.open(io.BytesIO(data)) as image:
-        upright = ImageOps.exif_transpose(image).convert("RGB")
+        turned = util.upright(image).convert("RGB")
     partial = path + ".%d.part" % os.getpid()
-    upright.save(partial, "JPEG", quality=92)
+    turned.save(partial, "JPEG", quality=92)
     os.replace(partial, path)
     return path
 

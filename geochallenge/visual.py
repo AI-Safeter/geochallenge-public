@@ -16,7 +16,7 @@ import math
 import os
 import re
 
-from .util import finite_number as _num
+from .util import finite_number as _num, upright
 
 LEAD_NOTE = ("what you see on this image is a lead, not a confirmation: run verify on a "
              "reference that looks right (a pass is a lead too); only corridor, sites, solve "
@@ -150,13 +150,13 @@ def letterbox_box(size, box_w, box_h):
 
 
 def _load_picture(path, longest):
-    from PIL import Image, ImageOps
+    from PIL import Image
     with Image.open(path) as img:
         try:
             img.draft("RGB", (longest, longest))  # JPEG: decode at a reduced scale
         except Exception:  # other formats have no draft mode
             pass
-        img = ImageOps.exif_transpose(img)  # references may be stored sideways
+        img = upright(img)  # references may be stored sideways
         if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
             img = img.convert("RGBA")
             flat = Image.new("RGB", img.size, SHEET_TILE_BG)

@@ -58,10 +58,9 @@ class BuildError(RuntimeError):
 
 def reencode(data):
     """JPEG bytes from the pixels only: no EXIF, XMP, ICC, comment or thumbnail survives."""
-    from PIL import Image, ImageOps
+    from PIL import Image
     with Image.open(io.BytesIO(data)) as image:
-        image = ImageOps.exif_transpose(image)  # a sideways original stays upright
-        rgb = image.convert("RGB")
+        rgb = util.upright(image).convert("RGB")  # a sideways original stays upright
         clean = Image.frombytes("RGB", rgb.size, rgb.tobytes())  # a fresh image: no .info
     out = io.BytesIO()
     clean.save(out, "JPEG", quality=JPEG_QUALITY)

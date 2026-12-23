@@ -40,5 +40,5 @@ def hint(text):
     out = {"text": text, "matched": matched,
            "ranking": [{"country": country, "score": score} for country, score in ranking]}
     if not ranking:
-        out["note"] = "no coverage for this region"
+        out["note"] = "none of its Spanish words is in the text"
     return out

@@ -8,7 +8,7 @@ sees proposes hypotheses and tool inputs; it never confirms anything.
 """
 import os
 
-from ..util import exif_of
+from ..util import upright
 from ..visual import IMAGE_EXTENSIONS
 
 VIEW_MAX_SIDE = 1600
@@ -45,12 +45,11 @@ def clean_copy(source, target, max_side=VIEW_MAX_SIDE):
     """Write the pixels of ``source`` to ``target`` as a fresh JPEG: upright, at most
     ``max_side`` on a side, no metadata. Returns {"path", "size", "source_size"}, the
     last the upright size of the source (the frame of crop boxes and OCR boxes)."""
-    from PIL import Image, ImageOps
+    from PIL import Image
     with Image.open(source) as picture:
-        exif_of(picture)  # a damaged block is out of the way of the next line
-        upright = ImageOps.exif_transpose(picture)
-        source_size = list(upright.size)
-        pixels = upright.convert("RGB")
+        turned = upright(picture)
+        source_size = list(turned.size)
+        pixels = turned.convert("RGB")
         pixels.thumbnail((max_side, max_side))
         # rebuilt from raw pixels: convert() keeps .info, and Pillow writes its comment/ICC
         clean = Image.frombytes("RGB", pixels.size, pixels.tobytes())

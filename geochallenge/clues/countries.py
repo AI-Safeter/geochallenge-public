@@ -54,6 +54,15 @@ def _normalise_plate(text):
     return re.sub(r"[A-Z]", "A", re.sub(r"\d", "0", text))
 
 
+def plate_countries():
+    """The countries whose usual plate format a plate can be compared with. For the others the
+    table holds a line of prose."""
+    names = {code: name for name, code in country_names().items()}
+    return sorted(names[code] for code, entry in table("plate.json").items() if any(
+        re.fullmatch(r"[A-Z0-9 -]*[0-9][A-Z0-9 -]*", part)
+        for part in re.split(r"[,&/]", entry.get("serial_format") or "")))
+
+
 def country_set(fact_type, value):
     """(set of country codes, note) for one fact."""
     value = str(value).strip()
@@ -128,7 +137,7 @@ def country_set(fact_type, value):
             elif fact_type == "plate_format":
                 formats = entry.get("serial_format") or ""
                 wanted = _normalise_plate(value)
-                if wanted and any(wanted == _normalise_plate(part)
+                if wanted and any(wanted == _normalise_plate(part.strip())
                                   for part in re.split(r"[,&/]", formats)):
                     found.add(code)
         return found, None

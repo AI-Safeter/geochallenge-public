@@ -100,7 +100,7 @@ def summary(final):
         problems.append(final["no_search"])
     if verdict != "NONE" and failure and failure != lost:
         problems.append(f"stopped early: {final.get('thought') or final['invalid']}")
-    if lost and lost not in str(basis):
+    if lost and lost[:200] not in str(basis):  # which shortens it
         problems.append(f"no first look: {lost}")
     return {"verdict": verdict, "name": str(place.get("name") or "unnamed place"),
             "lat": place["lat"] if placed else None, "lon": place["lon"] if placed else None,

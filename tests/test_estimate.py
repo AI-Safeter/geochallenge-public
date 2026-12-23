@@ -17,6 +17,8 @@ from unittest import mock
 from PIL import Image
 from PIL.TiffImagePlugin import IFDRational
 
+from agent_helpers import text_for_numbers
+
 from geochallenge import answer, cli
 from geochallenge.agent import estimate as first, loop
 from geochallenge.agent.llm import LLMError, LLMQuotaError
@@ -960,6 +962,29 @@ class TestLocateCommand(RunCase):
         for photos in ((odd,), (self.image, odd)):
             self.assertIn("LEAD: Fortville, Germany", self.looked_at(*photos)[2])
 
+    def test_a_value_of_the_wrong_type_costs_only_itself(self):
+        tags = Image.Exif()
+        tags[0x0112] = 6
+        tags.get_ifd(0x8825).update({1: "N", 2: (52.0, 30.0, 0.0), 3: "E", 4: (13.0, 24.0, 0.0),
+                                     7: (14.0, 5.0, 9.0)})
+        odd, photos = text_for_numbers(tags), [os.path.join(self.tmp, name) for name in
+                                               ("sideways.jpg", "sideways.png", "sideways.webp")]
+        for photo in photos:
+            Image.new("RGB", (300, 200)).save(photo, exif=odd)
+        for photo, seen in (*((photo, [(200, 300)]) for photo in photos),
+                            (self.panorama(odd), [(1120, 840)] * 4)):
+            status, sizes, text = self.looked_at(photo)
+            self.assertEqual((status, sizes), (0, seen), text)
+            self.assertIn("LEAD: near Kelmora (DE) 52.500000,13.400000 +/- 0.1 km", text)
+        south_west = Image.Exif()
+        south_west.get_ifd(0x8825).update({1: "S", 2: (33.0, 51.0, 24.5), 3: "W",
+                                           4: (70.0, 12.0, 0.6)})
+        self.assertIn("-33.856806,-70.200167", self.looked_at(self.panorama(south_west))[2])
+        del south_west.get_ifd(0x8825)[4]  # half a position is none
+        status, sizes, text = self.looked_at(self.panorama(south_west))
+        self.assertEqual((status, len(sizes)), (0, 4), text)
+        self.assertNotIn("-33.8", text)
+
     def test_a_damaged_exif_header_costs_only_itself(self):  # Pillow forgives it in a JPEG only
         photo, whole = Image.effect_noise((300, 200), 50), Image.open(self.panorama())
         for picture, name, block, views in ((photo, "odd.png", b"no EXIF block", 1),
@@ -994,6 +1019,16 @@ class TestLocateCommand(RunCase):
             status, sizes, text = self.looked_at(*photos)
             self.assertEqual((status, sizes), (1, []))
             self.assertRegex(text, "cut off.jpg .*copy it once more")
+        for name, block in (("odd.png", b""), ("tagged.png", Image.Exif().tobytes()),
+                            ("both.png", b"no EXIF block")):
+            damaged = os.path.join(self.tmp, name)  # its length is right: half of it came black
+            Image.effect_noise((300, 200), 50).save(damaged, exif=block)
+            with open(damaged, "r+b") as handle:
+                handle.seek(os.path.getsize(damaged) // 2)
+                handle.write(bytes(64))
+            status, sizes, text = self.looked_at(damaged)
+            self.assertEqual((status, sizes), (1, []), name)
+            self.assertIn(name, text)
         large = os.path.join(self.tmp, "poster.png")
         Image.new("1", (15000, 12000)).save(large)
         gone = os.path.join(self.tmp, "gone.jpg")
@@ -1011,6 +1046,14 @@ class TestLocateCommand(RunCase):
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["locate", self.image, "--quick"]), 1)
         self.assertIn("Not logged in", printed.getvalue())
+        for why in (LLMQuotaError, LLMError):  # a long reason is told once, whoever shortens it
+            eyes = Model(why("The weekly limit is used up. " + "Come back later. " * 40))
+            with mock.patch("geochallenge.agent.make_llm", return_value=eyes), \
+                    mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": self.tmp}), \
+                    contextlib.redirect_stdout(io.StringIO()) as printed, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(["locate", self.image, "--quick"]), 1)
+            self.assertEqual(printed.getvalue().count("weekly limit is used up"), 1, why)
         self.assertEqual(self.locate("--quick", replies=('{"candidates": []}',))[0], 0)  # looked
 
     def test_a_hint_goes_along(self):

@@ -1,3 +1,4 @@
+import re
 import unittest
 
 from geochallenge.providers.commons import _clean
@@ -47,12 +48,33 @@ class TestTextOutput(unittest.TestCase):
         self.assertEqual((told["candidates"], told["clue_ranking"][0]["country"]),
                          ([], "United Kingdom"))
         self.assertIn("`candidates`: only Colombia", told["covers"])
-        self.assertRegex(told["covers"], r"`clue_ranking`: 4\d countries.* spaces and dashes")
         self.assertEqual(told["note"], "none of the formats behind `candidates` fits")
 
-    def test_word_hint_says_no_coverage(self):
+    def test_a_plate_answer_names_the_countries_that_its_ranking_can_name(self):
+        """Its table holds a line of prose for most countries, where a format should stand."""
+        from geochallenge import cli
+        from geochallenge.clues import countries
+        from geochallenge.clues.plate import FORMATS
+
+        def plate(text):
+            return cli.cmd_plate(cli.build_parser().parse_args(["plate", text]))[0]
+        found = set()
+        for entry in countries.table("plate.json").values():
+            for text in re.split("[,&/]", entry.get("serial_format") or ""):
+                if re.fullmatch(r"[A-Z0-9 -]*\d[A-Z0-9 -]*", text.strip()):
+                    found |= {row["country"] for row in plate(text.strip())["clue_ranking"]}
+        ranking = plate("x")["covers"].split("`clue_ranking`: ")[1]
+        self.assertEqual({name for name in countries.country_names()
+                          if re.search(rf"\b{re.escape(name)}\b", ranking)}, found)
+        six = found - {known["country"] for known in FORMATS}  # as the help and README.md say
+        self.assertEqual(len(six), 6)
+        for text in ("12-ABC-3", "ABC-12-D", "1-AB-234"):
+            self.assertEqual([row["country"] for row in plate(text)["clue_ranking"]],
+                             ["Netherlands"], text)
+
+    def test_word_hint_says_that_it_knows_no_such_word(self):  # beside a ranking of its own
         from geochallenge.clues.vocab import hint
-        self.assertEqual(hint("nothing matching")["note"], "no coverage for this region")
+        self.assertIn("none of its Spanish words", hint("nothing matching")["note"])
 
     def test_commons_helpers(self):
         from geochallenge.providers.commons import _series_key, _short

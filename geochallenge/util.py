@@ -487,9 +487,21 @@ def exif_of(picture):
     damaged header in a JPEG only."""
     try:
         return picture.getexif()
+    except OSError:  # not the block: a PNG is read whole to find it, and its picture is damaged
+        raise
     except Exception:
         picture.info.pop("exif", None)
-        return picture.getexif()  # a picture that is damaged itself says so once more
+        return picture.getexif()
+
+
+def upright(picture):
+    """An open picture turned as its EXIF block says, without that block: Pillow would write it
+    into the turned one, and fails on a value of the wrong type."""
+    from PIL import ImageOps
+    exif_of(picture)  # which the picture keeps apart from its `info`
+    for name in ("exif", "Raw profile type exif"):  # the second: ImageMagick's, in a PNG
+        picture.info.pop(name, None)
+    return ImageOps.exif_transpose(picture)
 
 
 def upright_path(path):
@@ -507,7 +519,7 @@ def upright_path(path):
         if not os.path.exists(out):
             with Image.open(base) as image:
                 turned = image.convert("RGB").rotate(rotate, expand=True)
-                exif = image.getexif()
+                exif = exif_of(image)
                 exif.get_ifd(0x8825).clear()  # never upload GPS (ris sends this copy)
                 exif.pop(0x8825, None)
                 exif.pop(274, None)
@@ -535,9 +547,10 @@ def _exif_upright(path):
     service, and `exif` reads GPS from the original. Cached by content identity.
     """
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
         with Image.open(path) as image:
-            if image.getexif().get(274, 1) not in (2, 3, 4, 5, 6, 7, 8):
+            exif = exif_of(image)
+            if exif.get(274, 1) not in (2, 3, 4, 5, 6, 7, 8):
                 return path  # upright, missing or invalid (e.g. 0): nothing to transpose
             stat = os.stat(path)
             ident = "%s|%d|%d" % (os.path.abspath(path), stat.st_size, stat.st_mtime_ns)
@@ -545,10 +558,9 @@ def _exif_upright(path):
                                   hashlib.sha1(ident.encode()).hexdigest()[:12])
             out = os.path.join(cache_dir("upright"), name)
             if not os.path.exists(out):
-                upright = ImageOps.exif_transpose(image)  # also drops the Orientation tag
                 partial = "%s.%d.%d.part" % (out, os.getpid(), threading.get_ident())
-                pixels = upright.convert("RGB")
-                exif = upright.getexif()
+                pixels = upright(image).convert("RGB")
+                exif.pop(274, None)
                 exif.get_ifd(0x8825).clear()  # load, then empty the GPS block (never uploaded)
                 exif.pop(0x8825, None)
                 try:
@@ -575,15 +587,15 @@ def write_upright(path, data):
     """
     try:
         import io
-        from PIL import Image, ImageOps
+        from PIL import Image
         with Image.open(io.BytesIO(data)) as image:
             if image.getexif().get(274, 1) in (2, 3, 4, 5, 6, 7, 8):
                 fmt = image.format if image.format in ("PNG", "WEBP") else "JPEG"
-                upright = ImageOps.exif_transpose(image)
-                if fmt == "JPEG" and upright.mode not in ("RGB", "L", "CMYK"):
-                    upright = upright.convert("RGB")
+                turned = upright(image)
+                if fmt == "JPEG" and turned.mode not in ("RGB", "L", "CMYK"):
+                    turned = turned.convert("RGB")
                 buffer = io.BytesIO()
-                upright.save(buffer, fmt, quality=95, exif=b"")
+                turned.save(buffer, fmt, quality=95, exif=b"")
                 data = buffer.getvalue()
     except Exception:  # not an image or PIL missing: keep the bytes as downloaded
         pass

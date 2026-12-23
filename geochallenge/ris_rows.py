@@ -23,7 +23,7 @@ import unicodedata
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, wait
 
-from .util import fold as _fold, haversine_km, thread_count, write_upright
+from .util import fold as _fold, haversine_km, thread_count, upright, write_upright
 
 ROWS = 12               # similar-image rows downloaded and matched
 VERIFY_MAX = 4          # rows above the noise level that get verify_pair
@@ -399,7 +399,7 @@ def image_payload(data):
     JPEG and PNG keep their bytes (write_upright turns them upright); any other format
     PIL reads (WebP, GIF, AVIF...) is re-encoded as an upright JPEG. Raises ValueError for
     a non-image (an HTML error page), an unreadable file or an icon-sized image."""
-    from PIL import Image, ImageOps
+    from PIL import Image
     if not data:
         raise ValueError("empty reply")
     if len(data) > DOWNLOAD_MAX_BYTES:
@@ -413,9 +413,8 @@ def image_payload(data):
                 raise ValueError(f"too small ({width}x{height})")
             if fmt in ("JPEG", "PNG"):
                 return data, ".jpg" if fmt == "JPEG" else ".png"
-            upright = ImageOps.exif_transpose(image).convert("RGB")
             buffer = io.BytesIO()
-            upright.save(buffer, "JPEG", quality=92)
+            upright(image).convert("RGB").save(buffer, "JPEG", quality=92)
             return buffer.getvalue(), ".jpg"
     except ValueError:
         raise

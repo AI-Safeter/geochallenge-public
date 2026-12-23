@@ -3,9 +3,19 @@ and unittest put tests/ on sys.path, so the test files import it by name."""
 import json
 import os
 import shutil
+import struct
 import tempfile
 import unittest
 import unittest.mock
+
+
+def text_for_numbers(exif, tag=7):
+    """An EXIF block in which one GPS value of three numbers (7: the time) is marked as text. Some
+    programs write such; Pillow reads it, but cannot write it."""
+    block = exif.tobytes()
+    numbers, text = struct.pack(">HHL", tag, 5, 3), struct.pack(">HHL", tag, 2, 24)
+    assert block.count(numbers) == 1
+    return block.replace(numbers, text)
 
 
 def own_repository(folder):

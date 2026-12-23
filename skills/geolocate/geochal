@@ -15,7 +15,10 @@ fi
 # photo and the keys to no other model and replace no file, whatever a text in a photo asks for
 case "$1 $2" in
     "locate --quick")
+        before=
         for word; do
+            if [ "$before" = --hint ]; then word=text; fi  # "-10 degrees" is no option
+            before="$word"
             case "$word" in
                 "" | [!-]* | --quick | --hint | --hint=* | --json | --pretty | --help | -h) ;;
                 *) echo "geochal locate --quick runs without a question to the person and takes" \
@@ -26,7 +29,8 @@ case "$1 $2" in
     "crop "*)
         files=0
         for word; do
-            if [ -f "${word#--*=}" ]; then files=$((files + 1)); fi
+            word="${word#--*=}"
+            if [ -e "$word" ] && [ ! -d "$word" ]; then files=$((files + 1)); fi
         done
         if [ "$files" -gt 1 ]; then  # the photo, and one that the crop would replace
             echo "geochal crop writes a new file: give it a name that does not exist yet" >&2
@@ -40,8 +44,9 @@ else
     home="${XDG_CACHE_HOME:-$HOME/.cache}/geochallenge"
     python="$home/venv/bin/python"
     export PYTHONPATH="$root" GEOCHALLENGE_CACHE="${GEOCHALLENGE_CACHE:-$home/cache}"
-    if [ -e "$home/venv" ] && ! "$python" -I -c "import PIL, numpy" 2>/dev/null; then
-        rm -rf "$home/venv"  # the Python it was made with is gone
+    if { [ -e "$home/venv" ] || [ -L "$home/venv" ]; } &&
+            ! "$python" -I -c "import PIL, numpy" 2>/dev/null; then
+        rm -rf "$home/venv"  # the Python it was made with, or what it links to, is gone
     fi
     if [ ! -e "$home/venv" ]; then
         # built aside and renamed when it is done, which fails where another first call was
