@@ -403,6 +403,59 @@ def orientation_of(path):
         return 0
 
 
+HEIC = (b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1")
+
+
+def _cut_off(path):
+    """Does a HEIC file end within its picture data? Its decoder would paint the rest green."""
+    at, size = 0, os.path.getsize(path)
+    with open(path, "rb") as handle:
+        while at + 16 <= size:  # one box after the other: length, kind, contents
+            handle.seek(at)
+            head = handle.read(16)
+            length = int.from_bytes(head[:4], "big")
+            if length == 1:
+                length = int.from_bytes(head[8:], "big")
+            if head[4:8] == b"mdat":
+                return at + length > size
+            if length < 8:
+                break
+            at += length
+    return False
+
+
+def readable(path):
+    """``path``, or for a HEIC picture (iPhones and some cameras) a JPEG copy with its position,
+    time and camera: neither Pillow nor the models read HEIC."""
+    if not os.path.isfile(path):
+        return path
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(12)
+    except OSError:  # the command says so
+        return path
+    if head[4:8] != b"ftyp" or head[8:] not in HEIC:
+        return path
+    if _cut_off(path):
+        raise ValueError(f"{path} is cut off: copy it once more")
+    name = os.path.splitext(os.path.basename(path))[0] + ".jpg"
+    copy = os.path.join(cache_dir("heic", file_digest(path)[:20]), name)
+    if os.path.exists(copy):
+        return copy
+    try:
+        import pi_heif
+        from PIL import Image
+    except ModuleNotFoundError:
+        raise ValueError(f"{path} is a HEIC picture: `pip install pi-heif` to read it, or save "
+                         "it as a JPEG") from None
+    pi_heif.register_heif_opener()  # it turns the picture upright too
+    partial = f"{copy}.{os.getpid()}.part"
+    with Image.open(path) as picture:
+        picture.convert("RGB").save(partial, "JPEG", quality=95, exif=picture.getexif())
+    os.replace(partial, copy)
+    return copy
+
+
 def upright_path(path):
     """Path of the photo as seen upright: EXIF Orientation applied (_exif_upright), then a
     rotation StreetCLIP recorded for these pixels (record_orientation), else ``path``."""

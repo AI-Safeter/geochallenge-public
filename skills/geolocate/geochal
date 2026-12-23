@@ -1,7 +1,7 @@
 #!/bin/sh
 # `geochal` for an agent, from this checkout, wherever it lies. After setup.sh: every tool.
-# Without: the quick look and the lookups, which need two small libraries (Pillow, numpy),
-# installed in an environment of its own under ~/.cache/geochallenge.
+# Without: the quick look and the lookups, which need three small libraries (Pillow, numpy,
+# pi-heif), installed in an environment of its own under ~/.cache/geochallenge.
 set -e
 # a program that starts this may know only the system's folders, not where claude and uv are
 PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
@@ -15,12 +15,13 @@ else
     export PYTHONPATH="$root" GEOCHALLENGE_CACHE="${GEOCHALLENGE_CACHE:-$home/cache}"
     if ! "$python" -I -c "import PIL, numpy" 2>/dev/null; then
         rm -rf "$home/venv"
+        heic="pi-heif; python_version < '3.15'"  # 1.4.0 is not built for 3.15; only iPhones need it
         if command -v uv >/dev/null; then
             uv venv -q --no-config --no-project --python ">=3.10" "$home/venv" >&2
-            uv pip install -q --no-config --python "$python" Pillow numpy >&2
+            uv pip install -q --no-config --python "$python" Pillow numpy "$heic" >&2
         elif python3 -I -c "import sys; sys.exit(sys.version_info < (3, 10))"; then
             python3 -I -m venv "$home/venv" >&2
-            "$home/venv/bin/pip" install -q Pillow numpy >&2
+            "$home/venv/bin/pip" install -q Pillow numpy "$heic" >&2
         else
             echo "geochal needs Python 3.10 or newer, or uv (https://docs.astral.sh/uv)" >&2
             exit 1

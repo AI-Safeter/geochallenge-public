@@ -40,7 +40,7 @@ Linux or Windows with WSL2 (macOS should work but is not tested), Python 3.10 or
 ```bash
 git clone https://github.com/AI-Safeter/geochallenge-public && cd geochallenge-public
 python3 -m venv .venv && . .venv/bin/activate   # Debian, Ubuntu: apt install python3-venv
-pip install -e ".[images]"          # two small libraries (Pillow, numpy): all --quick needs
+pip install -e ".[images]"          # three small libraries: all that --quick needs
 geochal locate photo.jpg --quick
 ```
 
@@ -56,6 +56,7 @@ The answer is a **LEAD**, the best place known, with a radius that says how sure
 **CONFIRMED** means that a tool matched the exact place. Without `--quick` the run takes up to
 `--max-seconds` (1200) and needs the [full installation](#install-everything).
 
+- **Photos** as your phone or camera wrote them: JPEG, PNG, WebP or HEIC (iPhones).
 - **Several photos** of one place (other directions, the signs nearby; at most 8) go to the model
   together, a 360 degree panorama as four views. The tools of a full run work on the first.
 - **`--hint TEXT`** is told to the model with the photos: a country, a year, whose trip it was.
@@ -78,7 +79,7 @@ map loads the map from openstreetmap.org when you open it.
 ```
 
 Then ask "where was photo.jpg taken?". The [skill](skills/geolocate/SKILL.md) takes the quick
-look, tests it with the tools and says how sure it is. On its first use it installs the two small
+look, tests it with the tools and says how sure it is. On its first use it installs three small
 libraries under `~/.cache/geochallenge`. For the exact spot too, [install
 everything](#install-everything) in a clone and start `claude --plugin-dir
 /path/to/geochallenge-public`: that uses the clone where it is (`/plugin install` from it would

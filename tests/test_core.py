@@ -1,5 +1,6 @@
+import base64
 import contextlib
-import importlib
+import importlib.util
 import io
 import json
 import os
@@ -11,6 +12,8 @@ import tokenize
 import unittest
 from datetime import datetime
 from unittest import mock
+
+from PIL import Image
 
 from geochallenge import cli, util
 from geochallenge.solar import shadow_search, solar_position
@@ -167,6 +170,86 @@ class TestSmallInstallation(unittest.TestCase):
 
     def test_a_matcher_that_builds_itself_on_first_use_is_let_through(self):
         self.assertNotIn("needs", self.told("vpr", "a.jpg", "b.jpg", GEOCHAL_AUTO_INSTALL="1")[1])
+
+
+# 64 x 32, red on the left and blue on the right, taken at 48.1 N 11.6 E
+PHONE_PICTURE = base64.b64decode(
+    "AAAAHGZ0eXBoZWljAAAAAG1pZjFoZWljbWlhZgAAAb5tZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAA"
+    "AAAAAAAAAAAAADRpbG9jAAAAAERAAAIAAQAAAAAB4gABAAAAAAAAACQAAgAAAAACBgABAAAAAAAAAJYAAAA4aWlu"
+    "ZgAAAAAAAgAAABVpbmZlAgAAAAABAABodmMxAAAAABVpbmZlAgAAAQACAABFeGlmAAAAAA5waXRtAAAAAAABAAAA"
+    "/WlwcnAAAADdaXBjbwAAAHZodmNDAQNwAAAAkAAAAAAAHvAA/P34+AAADwNgAAEAGEABDAH//wNwAAADAJAAAAMA"
+    "AAMAHroCQGEAAQAqQgEBA3AAAAMAkAAAAwAAAwAeoCCBBZbq5Ka5uAhoMCAAAAMDIAAAAwAhYgABAAZEAcFzwIkA"
+    "AAATY29scm5jbHgAAQANAAaAAAAAFGlzcGUAAAAAAAAAQAAAAEAAAAAoY2xhcAAAAEAAAAABAAAAIAAAAAEAAAAA"
+    "AAAAAv///+AAAAACAAAAEHBpeGkAAAAAAwgICAAAABhpcG1hAAAAAAAAAAEAAQWBAgMFhAAAABppcmVmAAAAAAAA"
+    "AA5jZHNjAAIAAQABAAAAwm1kYXQAAAAgKAGvC2D15YOv//Qcd/HGIPFxZV/9zJA+jH//RfCJ9OAAAAAGRXhpZgAA"
+    "TU0AKgAAAAgAAgESAAMAAAABAAYAAIglAAQAAAABAAAAJgAAAAAABAABAAIAAAACTgAAAAACAAUAAAADAAAAXAAD"
+    "AAIAAAACRQAAAAAEAAUAAAADAAAAdAAAAAAAAAAwAAAAAQAAAAYAAAABAAAAAAAAAAEAAAALAAAAAQAAACQAAAAB"
+    "AAAAAAAAAAE=")
+
+
+class TestHeic(unittest.TestCase):
+    """An iPhone's pictures, which Pillow cannot read."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder, self.photo = folder.name, os.path.join(folder.name, "my phone.heic")
+        with open(self.photo, "wb") as handle:
+            handle.write(PHONE_PICTURE)
+        cache = mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": os.path.join(self.folder, "c")})
+        cache.start()
+        self.addCleanup(cache.stop)
+
+    def run_it(self, *words):
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            status = cli.main(list(words))
+        return status, json.loads(printed.getvalue())
+
+    @unittest.skipUnless(importlib.util.find_spec("pi_heif"), "needs pi-heif")
+    def test_it_becomes_a_jpeg_with_its_position(self):
+        copy = util.readable(self.photo)
+        self.assertEqual(os.path.basename(copy), "my phone.jpg")
+        with Image.open(copy) as picture:
+            self.assertEqual((picture.format, picture.size), ("JPEG", (64, 32)))
+            left, right = (picture.getpixel((x, 16)) for x in (8, 56))
+        self.assertTrue(left[0] > 200 > 60 > left[2] and right[2] > 200 > 60 > right[0])
+        self.assertEqual(os.listdir(os.path.dirname(copy)), ["my phone.jpg"])  # nothing half made
+        with mock.patch.object(Image, "open", side_effect=AssertionError("read again")):
+            self.assertEqual(util.readable(self.photo), copy)
+
+    @unittest.skipUnless(importlib.util.find_spec("pi_heif"), "needs pi-heif")
+    def test_every_command_takes_it(self):
+        status, told = self.run_it("exif", self.photo)
+        self.assertEqual(status, 0, told)
+        self.assertEqual([round(told["gps"][key], 3) for key in ("lat", "lon")], [48.1, 11.6])
+        with mock.patch.object(cli, "cmd_agent", side_effect=ValueError("asked")) as asked:
+            self.run_it("locate", self.photo, self.photo, "--quick")
+        args = asked.call_args.args[0]
+        self.assertEqual([os.path.basename(path) for path in (args.image, *args.others)],
+                         ["my phone.jpg"] * 2)
+        self.assertTrue(os.path.basename(args.out).startswith("my phone-"))
+
+    def test_without_the_library_it_is_told_what_to_do(self):
+        with mock.patch.dict(sys.modules, {"pi_heif": None}):
+            status, told = self.run_it("exif", self.photo)
+        self.assertEqual(status, 1)
+        self.assertRegex(told["error"], "my phone.heic.* HEIC .*pip install pi-heif.*JPEG")
+
+    def test_half_a_picture_is_refused(self):  # its decoder would paint the rest green
+        with open(self.photo, "wb") as handle:
+            handle.write(PHONE_PICTURE[:-20])
+        status, told = self.run_it("exif", self.photo)
+        self.assertEqual(status, 1)
+        self.assertRegex(told["error"], "my phone.heic is cut off")
+
+    def test_everything_else_stays_as_it_is(self):
+        text = os.path.join(self.folder, "a.txt")
+        with open(text, "w") as handle:
+            handle.write("ftyp")
+        pipe = os.path.join(self.folder, "pipe")
+        os.mkfifo(pipe)  # opening it would wait for a writer
+        for path in (text, pipe, self.folder, os.path.join(self.folder, "no.heic"), "", "a\0b"):
+            self.assertEqual(util.readable(path), path)
 
 
 class TestOldestPython(unittest.TestCase):

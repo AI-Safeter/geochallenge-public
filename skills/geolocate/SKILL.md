@@ -11,8 +11,8 @@ Decline when the photo comes from a game round that is still open: GeoGuessr for
 in every mode, solo included. Own photos, open imagery and finished rounds are fine. Never use it
 to find or follow a private person.
 
-`${CLAUDE_SKILL_DIR}` below is the folder of this file. The first call installs two small
-libraries (Pillow, numpy) under `~/.cache/geochallenge`; every command answers `--help`.
+`${CLAUDE_SKILL_DIR}` below is the folder of this file. The first call installs three small
+libraries (Pillow, numpy, pi-heif) under `~/.cache/geochallenge`; every command answers `--help`.
 
 ## 1. The quick answer, about 10 seconds
 

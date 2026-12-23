@@ -2196,9 +2196,14 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     util.PRETTY = bool(getattr(args, "pretty", False))
-    upright_args(args)
     try:
-        obj, text = call(args)
+        for name, value in vars(args).items():  # an iPhone's HEIC pictures
+            if isinstance(value, str):
+                setattr(args, name, util.readable(value))
+            elif isinstance(value, list):
+                setattr(args, name, [util.readable(item) if isinstance(item, str) else item
+                                     for item in value])
+        obj, text = call(upright_args(args))
     except Exception as exc:  # cli boundary: report, don't traceback
         emit({"error": str(exc)}, as_json=True)
         return 1

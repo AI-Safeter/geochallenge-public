@@ -1803,8 +1803,7 @@ def budget_final(evidence, hypotheses, region=None, estimate=None):
                                             estimate=estimate)
     if location.get("lat") is not None or hypotheses:
         best = hypotheses[0] if hypotheses else {}
-        reasons = (["budget exhausted", disagreement] if disagreement
-                   else ["budget exhausted before an independent check"])
+        reasons = [disagreement or "an independent check"]
         return {"verdict": "LEAD", "location": location,
                 "confidence": best.get("confidence"),
                 "missing": "; ".join(reasons + _lead_gaps(evidence, location)),

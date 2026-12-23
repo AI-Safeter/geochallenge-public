@@ -131,7 +131,8 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
                 self.builder(name)
                 answer, told = self.run_it("ping")
                 self.assertEqual(answer[0], ["ping"], told)  # what it builds with prints elsewhere
-                self.assertRegex(told, rf"(?s){name} .*venv.*(uv )?pip install .*Pillow numpy")
+                self.assertRegex(told, rf"(?s){name} .*venv.*(uv )?pip install .*Pillow numpy "
+                                       r"pi-heif; python_version < '3.15'")
                 self.assertEqual(self.run_it("ping")[1], "")
 
     @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")

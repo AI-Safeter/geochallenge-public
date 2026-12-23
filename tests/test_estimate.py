@@ -608,6 +608,8 @@ class TestPhotoGps(RunCase):
             self.assertEqual((final["verdict"], final["location"]["lat"]), ("LEAD", KELMORA[0]))
             self.assertLess(final["location"]["uncertainty_km"], 1)
             self.assertEqual(final["location"]["name"], name)
+            if not steps:  # printed after "still missing:"
+                self.assertEqual(final["missing"], "an independent check")
         self.assertEqual(ask.call_count, 1)
         final = self.agent(Model(FORTVILLE_LOOK), reverse_geocoder=ask)  # it has a name
         self.assertEqual((final["location"]["name"], ask.call_count), ("Fortville, Germany", 1))

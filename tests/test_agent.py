@@ -517,7 +517,8 @@ class TestLoop(unittest.TestCase):
                           execute=execute, prelude=())
         self.assertEqual(final["verdict"], "LEAD")
         self.assertEqual(final["location"]["name"], "Puerto Ejemplo")
-        self.assertIn("budget", final["missing"])
+        self.assertIn("budget exhausted", final["thought"])
+        self.assertIn("independent check", final["missing"])
         self.assertEqual(len(calls), 2)
 
     def test_hypotheses_capped_at_three(self):
