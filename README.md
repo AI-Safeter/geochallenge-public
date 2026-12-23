@@ -95,8 +95,8 @@ For the exact spot too, [install everything](#install-everything) in a clone and
 (`/plugin install` from it would copy the whole installation).
 
 **Claude Desktop, Cursor and other programs that speak MCP** (Model Context Protocol) get two
-tools, `locate` and `run` (any of the [single tools](#the-tools)), from a clone of this
-repository. In `claude_desktop_config.json` or `mcp.json`:
+tools, `locate` and `run` (nearly all of the [single tools](#the-tools); `help` lists them), from a
+clone of this repository. In `claude_desktop_config.json` or `mcp.json`:
 
 ```json
 {"mcpServers": {"geochallenge": {

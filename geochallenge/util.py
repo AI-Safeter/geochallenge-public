@@ -32,6 +32,13 @@ def venv_bin(name, program="python"):
     in 2.9 s (30-50 s with the venv itself on D:)."""
     return os.path.join(os.path.realpath(os.path.join(CACHE_ROOT, name)), "bin", program)
 
+
+def lacks(name):
+    """Was the environment .cache/NAME never installed? The matcher's may build itself."""
+    return not (os.path.exists(venv_bin(name))
+                or name == "venv" and os.environ.get("GEOCHAL_AUTO_INSTALL") == "1")
+
+
 DEFAULT_THREADS = 4
 
 
@@ -345,6 +352,19 @@ def geonames_cities():
     raises (and is read again on the next call)."""
     with open(os.path.join(DATA_ROOT, "geonames_cities.json"), encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def setup_place():
+    """Where to run setup.sh: not in a plugin's copy, which its next update replaces."""
+    return (PROJECT_ROOT if os.path.exists(os.path.join(PROJECT_ROOT, ".git"))
+            else "a clone of https://github.com/AI-Safeter/geochallenge-public")
+
+
+def town_near(lat, lon):
+    """A name for a point that asks no server: 'near TOWN (CC)' or '41 km from TOWN (CC)'."""
+    km, town, code = min((haversine_km(lat, lon, row[0], row[1]), row[3], row[2])
+                         for row in geonames_cities())
+    return f"near {town} ({code})" if km < 10 else f"{km:.0f} km from {town} ({code})"
 
 
 class Progress:

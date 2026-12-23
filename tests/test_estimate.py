@@ -145,6 +145,13 @@ class RunCase(unittest.TestCase):
         gpu = mock.patch("geochallenge.gpu.maybe_present", return_value=False)
         self.gpu = gpu.start()  # without one a run searches nothing by itself
         self.addCleanup(gpu.stop)
+        lacks = mock.patch("geochallenge.util.lacks", return_value=False)
+        self.lacks = lacks.start()  # all is installed
+        self.addCleanup(lacks.stop)
+        towns = mock.patch("geochallenge.util.geonames_cities", return_value=[
+            [*FORTVILLE, "DE", "Fortville"], [*KELMORA, "DE", "Kelmora"]])
+        towns.start()
+        self.addCleanup(towns.stop)
 
     def agent(self, looker, brain=(), canned=None, prelude=(), events=None, **kwargs):
         def execute(tokens):
@@ -397,11 +404,11 @@ class TestSearchAroundTheLook(RunCase):
     def test_a_find_ends_the_run(self):
         spot = north(FORTVILLE, 1)
         found = {"solve": {"verdict": "FOUND", "top": {"lat": spot[0], "lon": spot[1]}}}
-        for address in ("Mill Lane, Fortville", None):  # no reply: the place stays unnamed
+        for address in ("Mill Lane, Fortville", None):  # no reply: the nearest town names it
             final = self.agent(Model(self.SURE), canned=found,
                                reverse_geocoder=lambda lat, lon: address)
             self.assertEqual((final["verdict"], final["location"]["lat"]), ("CONFIRMED", spot[0]))
-            self.assertEqual(final["location"]["name"], address)
+            self.assertEqual(final["location"]["name"], address or "near Fortville (DE)")
             self.assertEqual((len(self.solves()), self.brain.calls), (1, []))
             # a benchmark drops a run in which no model was asked
             self.assertEqual(trace_stats(self.trace())["brain_calls"], 1)
@@ -432,6 +439,17 @@ class TestSearchAroundTheLook(RunCase):
             self.assertEqual(self.solves(), [])
             self.assertEqual("NVIDIA GPU" in final.get("no_search", ""), told)
         self.assertNotIn("no_search", self.agent(Model(self.SURE), max_steps=0))  # quick
+
+    def test_what_is_not_installed_is_told(self):
+        self.gpu.return_value = self.lacks.return_value = True  # a GPU, but no setup.sh
+        unsure = look(("Germany", "Fortville", FORTVILLE, 0.9), radius=60)
+        gps = {"exif": {"gps": {"lat": KELMORA[0], "lon": KELMORA[1]}}}
+        for reply, more, told in ((self.SURE, {}, True), (unsure, {}, True),
+                                  (self.SURE, {"max_steps": 0}, False),  # quick
+                                  (self.SURE, {"prelude": ("exif",), "canned": gps}, False)):
+            final = self.agent(Model(reply), **more)
+            self.assertEqual(self.solves(), [])
+            self.assertEqual("`bash setup.sh`" in final.get("no_search", ""), told, more)
 
     def test_a_solve_stops_before_the_runs_clock_does(self):
         # cut by the alarm it would return nothing: a place already on top would be lost
@@ -611,7 +629,8 @@ class TestPhotoGps(RunCase):
 
     def test_the_photos_own_position_is_the_answer_and_a_lead(self):
         ask = mock.Mock(return_value="Mill Lane, Kelmora")
-        for steps, name in ((0, None), (4, "Mill Lane, Kelmora")):  # --quick searches nothing
+        for steps, name in ((0, "near Kelmora (DE)"),  # --quick asks no server
+                            (4, "Mill Lane, Kelmora")):
             final = self.agent(Model(FORTVILLE_LOOK), canned={"exif": self.GPS},
                                prelude=("exif",), max_steps=steps, reverse_geocoder=ask)
             self.assertEqual((final["verdict"], final["location"]["lat"]), ("LEAD", KELMORA[0]))
@@ -628,7 +647,8 @@ class TestPhotoGps(RunCase):
         with mock.patch.object(loop, "NAME_LOOKUP_S", 0.2):
             final = self.agent(Model(FORTVILLE_LOOK), canned={"exif": self.GPS},
                                prelude=("exif",), reverse_geocoder=lambda lat, lon: time.sleep(9))
-        self.assertEqual((final["location"]["lat"], final["location"]["name"]), (KELMORA[0], None))
+        self.assertEqual(final["location"]["lat"], KELMORA[0])
+        self.assertEqual(final["location"]["name"], "near Kelmora (DE)")
         self.assertLess(time.time() - began, 5)
 
     def test_it_is_found_whatever_the_photo_is_called(self):
@@ -834,7 +854,7 @@ class TestLocateCommand(RunCase):
         tags[0x0112] = 6  # the upright copy that other commands get has no position
         tags.get_ifd(0x8825).update({1: "N", 2: (52.0, 30.0, 0.0), 3: "E", 4: (13.0, 24.0, 0.0)})
         Image.new("RGB", (64, 48)).save(self.image, exif=tags)
-        self.assertIn("LEAD: unnamed place 52.500000,13.400000 +/- 0.1 km",
+        self.assertIn("LEAD: near Kelmora (DE) 52.500000,13.400000 +/- 0.1 km",
                       self.locate("--quick")[2])
 
     def looked_at(self, *photos, options=("--quick",)):
@@ -888,9 +908,9 @@ class TestLocateCommand(RunCase):
                               ((self.image, near, there), [(300, 200)] * 2 + [(640, 480)])):
             status, sizes, text = self.looked_at(*photos)
             self.assertEqual((status, sizes), (0, shown))
-            self.assertIn("LEAD: unnamed place 52.000000,13.00", text)
+            self.assertRegex(text, r"LEAD: 6\d km from Kelmora \(DE\) 52\.000000,13\.00")
         no_fix = self.at(0, 0, "no fix.jpg")  # what some cameras write without one
-        self.assertIn("LEAD: unnamed place 52.000000,13.00", self.looked_at(no_fix, there)[2])
+        self.assertIn("52.000000,13.000000 +/- 0.1 km", self.looked_at(no_fix, there)[2])
         elsewhere = self.at(48, 11, "elsewhere.jpg")
         status, sizes, text = self.looked_at(self.image, there, elsewhere)
         self.assertEqual((status, sizes), (1, []))
@@ -928,7 +948,7 @@ class TestLocateCommand(RunCase):
     def test_a_panorama_keeps_its_own_position(self):
         tags = Image.Exif()
         tags.get_ifd(0x8825).update({1: "N", 2: (52.0, 30.0, 0.0), 3: "E", 4: (13.0, 24.0, 0.0)})
-        self.assertIn("LEAD: unnamed place 52.500000,13.400000 +/- 0.1 km",
+        self.assertIn("LEAD: near Kelmora (DE) 52.500000,13.400000 +/- 0.1 km",
                       self.looked_at(self.panorama(tags))[2])
 
     def test_every_run_has_its_own_folder_and_json(self):

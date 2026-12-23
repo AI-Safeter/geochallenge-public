@@ -1,6 +1,7 @@
 {
   "name": "geochallenge",
   "description": "Find out where a photo was taken: a place with a radius in seconds, then tools for signs, plates, Street View, OpenStreetMap and reverse image search",
+  "author": { "name": "AI-Safeter" },
   "homepage": "https://github.com/AI-Safeter/geochallenge-public",
   "repository": "https://github.com/AI-Safeter/geochallenge-public",
   "license": "MIT",

@@ -24,7 +24,7 @@ import time
 import unicodedata
 from contextlib import contextmanager
 
-from .. import gpu
+from .. import gpu, util
 from ..util import file_digest, finite_number as _number, fold as _fold, haversine_km
 from . import estimate as first
 from . import inventory as seen
@@ -2238,11 +2238,15 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     # the Street View around a look that knows the area, unless the photo's place is known.
     # Not without a GPU: a solve then takes hours
     look, no_search = state.get("estimate"), None
-    sure = (look and look["uncertainty_km"] <= first.SEARCH_RADIUS_KM and max_steps > 0
-            and final is None and not _has_gps(state["evidence"])
-            and best_record()["verdict"] != "CONFIRMED")
-    if sure and not gpu.maybe_present():
+    unknown = (max_steps > 0 and final is None and not _has_gps(state["evidence"])
+               and best_record()["verdict"] != "CONFIRMED")
+    sure = unknown and look and look["uncertainty_km"] <= first.SEARCH_RADIUS_KM
+    if unknown and util.lacks("venv"):
+        no_search = ("the tools that compare the photo with others and with Street View are not "
+                     f"installed: run `bash setup.sh` in {util.setup_place()}")
+    elif sure and not gpu.maybe_present():
         no_search = "the Street View around the look was not searched: that needs an NVIDIA GPU"
+    if no_search:
         if log:
             log(f"[first look] {no_search}")
     elif sure and not time_refusal("solve", time_left()):
@@ -2455,11 +2459,10 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     place = final.get("location") or {}
     if (max_steps > 0 and reverse_geocoder and not place.get("name")
             and place.get("lat") is not None):  # a tool's record: no model named it
-        try:
-            with time_limit(NAME_LOOKUP_S):
-                place["name"] = reverse_geocoder(place["lat"], place["lon"])
-        except ToolTimeout:
-            pass  # it stays unnamed
+        with contextlib.suppress(ToolTimeout), time_limit(NAME_LOOKUP_S):
+            place["name"] = reverse_geocoder(place["lat"], place["lon"])
+    if place.get("lat") is not None and not place.get("name"):
+        place["name"] = util.town_near(place["lat"], place["lon"])
     final["vision"] = bool(views)
     final["prelude_final"] = state["prelude_final"]
     final["estimate"] = state.get("estimate")

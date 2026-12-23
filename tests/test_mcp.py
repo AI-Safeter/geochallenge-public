@@ -5,6 +5,8 @@ import io
 import json
 import os
 import queue
+import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -142,6 +144,24 @@ class TestProtocol(ServerTest):
                                  set(tool["inputSchema"]["properties"]))
             self.assertLess(len(tool["description"]), 2000)
         self.assertIn("geocode-name", tools[1]["description"])
+        self.assertIn("full installation", tools[0]["description"])  # quick=false
+
+    def test_it_offers_what_the_readme_lists(self):
+        with open(os.path.join(PROJECT_ROOT, "README.md"), encoding="utf-8") as handle:
+            table = handle.read().split("\n| to find out | tools |\n")[1].split("\n\n")[0]
+        left_out = {"look", "wise", "coverage"}  # `streetview` shows more; of no use; a self-test
+        for key, missing in (("", left_out | {"lens"}), ("a key", left_out)):
+            with mock.patch("geochallenge.providers.ris_lens.api_key", return_value=key), \
+                    mock.patch("geochallenge.providers.ris_lens.uc_python", return_value=None):
+                told = self.client.reply("tools/list")["result"]["tools"][1]["description"]
+                listed = self.client.call("run", command="help")["content"][0]["text"]
+            offered = set(re.search(r"commands [^:]*: (.*?)\.", told)[1].split(", "))
+            self.assertEqual(set(re.findall(r"`([a-z-]+)`", table)) - offered, missing)
+            self.assertEqual("`lens`" in told, bool(key))
+            self.assertEqual(set(re.findall(r"^- \[\w+\] ([a-z-]+)", listed, re.M)), offered)
+        for tool in mcp.MORE:  # each example is a command
+            line = re.sub(r"\bL(AT|ON)\b", "1", tool.render("PHOTO", "a folder"))
+            self.assertEqual(cli.build_parser().parse_args(shlex.split(line)).command, tool.name)
 
 
 class TestRun(ServerTest):
@@ -175,9 +195,26 @@ class TestRun(ServerTest):
         self.assertFalse(listed["isError"])
         for told in ("geocode-name", "solve PHOTO --bbox", self.folder, "an --out of its own"):
             self.assertIn(told, listed["content"][0]["text"])
-        one = self.client.call("run", command="osm --help")
-        self.assertFalse(one["isError"])
-        self.assertIn("--radius", one["content"][0]["text"])
+        for asked in ("osm --help", "help osm", " help  osm "):
+            one = self.client.call("run", command=asked)
+            self.assertFalse(one["isError"], one)
+            self.assertIn("--radius", one["content"][0]["text"])
+
+    def test_a_tool_that_only_an_assistant_is_offered(self):
+        result = self.client.call("run", command="shadow --date 2024-06-21 --time 14:00 "
+                                                 "--utc-offset 2 --bearing 0 --ratio 0.55")
+        self.assertFalse(result["isError"], result)
+
+    def test_what_is_wrong_with_the_words_is_a_result(self):
+        """The model reads a result and mends it; a protocol error it may never see."""
+        for command, more, why in (
+                ("word-hint Cote d'Azur", {}, "double quotes"),
+                ("word-hint pan", {"cwd": "/tmp"}, "cwd"),
+                ("word-hint " + "x" * 200_000, {}, "too long"),
+                ("word-hint a\0b", {}, "null byte"), ("word-hint \ud800", {}, "surrogates")):
+            result = self.client.call("run", command=command, **more)
+            self.assertTrue(result["isError"], why)
+            self.assertIn(why, result["content"][0]["text"])
 
     def test_a_failure_is_told_as_one(self):
         result = self.client.call("run", command="exif /nowhere/photo.jpg")
@@ -308,6 +345,19 @@ class TestCommand(unittest.TestCase):
                               capture_output=True, cwd=PROJECT_ROOT)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([json.loads(line)["id"] for line in done.stdout.splitlines()], [1, 2])
+
+    def test_ctrl_c_ends_it_without_a_word(self):
+        server = subprocess.Popen(
+            [sys.executable, "-m", "geochallenge", "mcp"], cwd=PROJECT_ROOT, text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            # what a shell starts in the background would not hear it
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        server.stdin.write('{"jsonrpc": "2.0", "id": 1, "method": "ping"}\n')
+        server.stdin.flush()
+        self.assertIn("result", server.stdout.readline())
+        server.send_signal(signal.SIGINT)
+        self.assertEqual(server.communicate(timeout=20), ("", ""))
+        self.assertEqual(server.returncode, 0)
 
     def test_options_after_two_dashes_are_those_of_locate(self):
         with mock.patch.object(mcp, "serve") as serve, self.assertRaises(SystemExit) as end:

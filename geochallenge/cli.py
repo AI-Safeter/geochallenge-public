@@ -1,5 +1,6 @@
 """Command line interface for the geochallenge toolkit."""
 import argparse
+import contextlib
 import os
 import re
 import shutil
@@ -1117,7 +1118,8 @@ def cmd_mcp(args):
     from .mcp import serve
     build_parser().parse_args(["locate", "PHOTO", *args.options])  # a wrong one ends it now
     _exit_on_sigterm()
-    serve(sys.stdin, sys.stdout, args.options)
+    with contextlib.suppress(KeyboardInterrupt):
+        serve(sys.stdin, sys.stdout, args.options)
     sys.exit()  # `main` would print a result among the messages
 
 
@@ -2188,12 +2190,9 @@ ENGINES = {**dict.fromkeys(("match", "vpr", "verify", "scan", "solve", "sites", 
 
 
 def _needs_setup(command, option, missing):
-    from . import util
-    where = util.PROJECT_ROOT
-    if not os.path.exists(os.path.join(where, ".git")):  # a plugin's copy: an update replaces it
-        where = "a clone of https://github.com/AI-Safeter/geochallenge-public"
+    from .util import setup_place
     return RuntimeError(f"{command} needs the full installation: run `bash setup.sh{option}` in "
-                        f"{where} ({missing})")
+                        f"{setup_place()} ({missing})")
 
 
 def _check_engine(args):
@@ -2206,9 +2205,7 @@ def _check_engine(args):
     if (args.command == "match" and find_spec("cv2")  # it falls back to OpenCV's own matcher
             or args.command == "solve" and args.cities):  # skylines alone
         return
-    if name == "venv" and os.environ.get("GEOCHAL_AUTO_INSTALL") == "1":
-        return  # the matcher then builds it on first use
-    if name and not os.path.exists(util.venv_bin(name)):
+    if name and util.lacks(name):
         raise _needs_setup(args.command, "" if name == "venv" else " --all", f"no .cache/{name}")
 
 

@@ -7,9 +7,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from geochallenge.cli import build_parser
+from geochallenge.clues.plate import match
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL = os.path.join(ROOT, "skills", "geolocate")
@@ -35,7 +37,10 @@ class TestFiles(unittest.TestCase):
         self.assertGreater(len(shown), 5)
         for line in shown:
             with self.subTest(line):
-                build_parser().parse_args(shlex.split(line))
+                words = shlex.split(line)
+                build_parser().parse_args(words)
+                if words[0] == "plate":  # it knows few countries: the example is of one
+                    self.assertTrue(match(words[1])["candidates"])
 
     def test_what_runs_without_being_asked_for(self):
         """The full search sends the photo to a search service: that is asked. A model writes the
@@ -80,8 +85,8 @@ class TestLauncher(unittest.TestCase):
         # the folder the agent works in: nothing in it may be run
         for name in ("json.py", "geochallenge/__init__.py", "PIL/__init__.py", "sitecustomize.py"):
             self.write(os.path.join(self.here, name), "raise SystemExit('ran a file of the user')")
-        for name in ("sh", "dirname", "rm", "mkdir", "chmod"):  # no uv, no python3 of this computer
-            os.makedirs(self.tools, exist_ok=True)
+        for name in ("sh", "dirname", "readlink", "rm", "mv", "mkdir", "chmod", "cat", "sleep"):
+            os.makedirs(self.tools, exist_ok=True)  # no uv, no python3 of this computer
             os.symlink(shutil.which(name), os.path.join(self.tools, name))
 
     def write(self, path, text):
@@ -109,11 +114,17 @@ echo "pip $*"' > "$folder/bin/pip"
 chmod +x "$folder/bin/python" "$folder/bin/pip"
 ''')
 
+    def start(self, *words, **more):
+        return subprocess.Popen(["sh", self.launcher, *words], text=True, cwd=self.here,
+                                env={"PATH": self.tools, "HOME": self.home, **more},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def end(self, call):
+        printed, told = call.communicate(timeout=30)
+        return (json.loads(printed) if printed else call.returncode), told
+
     def run_it(self, *words, **more):
-        done = subprocess.run(["sh", self.launcher, *words], text=True, timeout=30, cwd=self.here,
-                              env={"PATH": self.tools, "HOME": self.home, **more},
-                              capture_output=True)
-        return (json.loads(done.stdout) if done.stdout else done.returncode), done.stderr
+        return self.end(self.start(*words, **more))
 
     def test_a_checkout_that_was_set_up_uses_its_own_environment(self):
         self.python(self.root, ".cache", "venv", "bin", "python")
@@ -129,6 +140,24 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
             [["ocr", "a b.jpg"], f"{self.made}/cache"], ""))
         self.assertEqual(self.run_it("x", GEOCHALLENGE_CACHE="/mine")[0], [["x"], "/mine"])
         self.assertEqual(sorted(os.listdir(self.root)), ["geochallenge", "skills"])
+
+    def test_a_link_leads_to_the_repository(self):
+        """People link a skill into ~/.claude/skills, or a program into ~/.local/bin."""
+        self.python(self.made, "venv", "bin", "python")
+        folder = os.path.dirname(self.launcher)
+        for made, target, launcher in (("my skill", folder, "my skill/geochal"),
+                                       ("geochal", self.launcher, "geochal")):
+            os.symlink(target, os.path.join(self.home, made))
+            self.launcher = os.path.join(self.home, launcher)
+            self.assertEqual(self.run_it("x"), ([["x"], f"{self.made}/cache"], ""))
+
+    def test_a_copy_of_the_skills_folder_alone_says_what_is_missing(self):
+        copy = shutil.copytree(os.path.dirname(self.launcher), os.path.join(self.home, "geolocate"))
+        self.launcher = os.path.join(copy, "geochal")
+        answer, told = self.run_it("x")
+        self.assertEqual(answer, 1)
+        self.assertIn("git clone https://github.com/AI-Safeter/geochallenge-public", told)
+        self.assertFalse(os.path.exists(self.made))  # and installs nothing
 
     def test_programs_are_found_where_their_installers_put_them(self):
         """Claude Desktop, or `wsl.exe -e`, starts it with the bare search path of the system."""
@@ -151,12 +180,56 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
                                        r"pi-heif; python_version < '3.15'")
                 self.assertEqual(self.run_it("ping")[1], "")
 
+    def slow_builder(self):
+        """python3 -m venv and pip that take their time and, like the real ones, fail when
+        somebody else puts another environment in the place of theirs."""
+        python = shlex.quote(sys.executable)
+        self.write(os.path.join(self.tools, "python3"), f'''#!/bin/sh
+if [ "$2" = -c ]; then exec {python} "$@"; fi
+for folder; do :; done
+mkdir -p "$folder/bin"
+echo $$ > "$folder/id"
+cat > "$folder/bin/python" <<'END'
+#!/bin/sh
+[ -e "${{0%bin/python}}ready" ] && exec {python} "$@"
+END
+cat > "$folder/bin/pip" <<END
+#!/bin/sh
+sleep 0.6
+[ "\\$(cat "$folder/id")" = $$ ] && : > "$folder/ready"
+END
+chmod +x "$folder/bin/python" "$folder/bin/pip"
+''')
+
+    @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
+    def test_two_first_calls_at_once_both_work(self):
+        self.slow_builder()  # an agent often sends its first calls together
+        first = self.start("one")
+        time.sleep(0.3)
+        second = self.start("two")
+        for call, word in ((first, "one"), (second, "two")):
+            answer, told = self.end(call)
+            self.assertEqual((answer, told), ([[word], f"{self.made}/cache"], ""))
+        self.assertEqual(os.listdir(self.made), ["venv"])
+
+    @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
+    def test_a_first_call_that_is_stopped_leaves_nothing_behind(self):
+        self.slow_builder()
+        stopped = self.start("one")
+        time.sleep(0.3)
+        stopped.terminate()
+        self.assertTrue(self.end(stopped)[0])
+        self.assertEqual(os.listdir(self.made), [])
+        self.assertEqual(self.run_it("two")[0][0], ["two"])
+
     @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
     def test_what_it_cannot_do_is_told(self):
         self.write(os.path.join(self.tools, "python3"), "#!/bin/sh\n"
-                   '[ "$2" = -c ] && exit 0\necho no ensurepip >&2; exit 1\n')
+                   '[ "$2" = -c ] && exit 0\nfor folder; do :; done\nmkdir -p "$folder"\n'
+                   'echo no ensurepip >&2; exit 1\n')
         answer, told = self.run_it("ping")
         self.assertIn("no ensurepip", told)
+        self.assertEqual(os.listdir(self.made), [])
         self.write(os.path.join(self.tools, "python3"),  # an old one
                    f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -c "import sys; '
                    'sys.version_info = (3, 9); exec(sys.argv[1])" "$3"\n')

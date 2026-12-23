@@ -1,11 +1,16 @@
 #!/bin/sh
-# `geochal` for an agent, from this checkout, wherever it lies. After setup.sh: every tool.
-# Without: the quick look and the lookups, which need three small libraries (Pillow, numpy,
-# pi-heif), installed in an environment of its own under ~/.cache/geochallenge.
+# `geochal` for an agent, from this checkout, wherever it lies; a link to it works too. After
+# setup.sh: every tool. Without: the quick look and the lookups, which need three small libraries
+# (Pillow, numpy, pi-heif), installed in an environment of its own under ~/.cache/geochallenge.
 set -e
 # a program that starts this may know only the system's folders, not where claude and uv are
 PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/../.." && pwd)
+if [ ! -f "$root/geochallenge/cli.py" ]; then
+    echo "geochal needs the whole repository, not a copy of this folder:" \
+         "git clone https://github.com/AI-Safeter/geochallenge-public" >&2
+    exit 1
+fi
 if [ -f "$root/.cache/env.sh" ]; then
     . "$root/.cache/env.sh"
     python="$root/.cache/venv/bin/python"
@@ -14,18 +19,26 @@ else
     python="$home/venv/bin/python"
     export PYTHONPATH="$root" GEOCHALLENGE_CACHE="${GEOCHALLENGE_CACHE:-$home/cache}"
     if ! "$python" -I -c "import PIL, numpy" 2>/dev/null; then
-        rm -rf "$home/venv"
+        # built aside and moved when it is done: another first call never meets half of it
+        new="$home/venv.$$"
+        trap 'rm -rf "$new"' EXIT
+        trap 'exit 130' INT TERM
         heic="pi-heif; python_version < '3.15'"  # 1.4.0 is not built for 3.15; only iPhones need it
         if command -v uv >/dev/null; then
-            uv venv -q --no-config --no-project --python ">=3.10" "$home/venv" >&2
-            uv pip install -q --no-config --python "$python" Pillow numpy "$heic" >&2
+            uv venv -q --no-config --no-project --python ">=3.10" "$new" >&2
+            uv pip install -q --no-config --python "$new/bin/python" Pillow numpy "$heic" >&2
         elif python3 -I -c "import sys; sys.exit(sys.version_info < (3, 10))"; then
-            python3 -I -m venv "$home/venv" >&2
-            "$home/venv/bin/pip" install -q Pillow numpy "$heic" >&2
+            python3 -I -m venv "$new" >&2
+            "$new/bin/pip" install -q Pillow numpy "$heic" >&2
         else
             echo "geochal needs Python 3.10 or newer, or uv (https://docs.astral.sh/uv)" >&2
             exit 1
         fi
+        if ! "$python" -I -c "import PIL, numpy" 2>/dev/null; then  # no other call was faster
+            rm -rf "$home/venv"
+            mv "$new" "$home/venv"
+        fi
+        rm -rf "$new"
     fi
 fi
 # not `-m geochallenge`: that would import files of the folder it is called in

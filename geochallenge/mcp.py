@@ -8,6 +8,7 @@ nothing it prints gets between the messages.
 import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ import threading
 import time
 
 from . import __version__
-from .agent.registry import brain_registry, catalog_text, check_command, command_names
+from .agent.registry import Tool, brain_registry, catalog_text, check_command, command_names
 from .agent.session import shown_text
 from .bench.run import _kill_group
 from .util import PROJECT_ROOT, cache_dir
@@ -25,11 +26,24 @@ PROGRAM = [sys.executable, "-c", "import sys; sys.path[0] = sys.argv.pop(1); "
            "from geochallenge.cli import main; sys.exit(main())", PROJECT_ROOT]
 META = "io.modelcontextprotocol/"
 MODERN = "2026-07-28"
+# shortcut: a client of 2025-03-26 might send several requests in one line, which no other version
+# knows and `take` refuses; serve them if one ever does
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER = {"name": "geochallenge", "version": __version__}
 LIMIT_S = 1500  # of one call; `locate` ends by itself after 1200
 BEAT_S = 10  # between two signs of life
 FRESH_MS = 3600 * 1000  # how long a client may keep the list of tools
+# for an assistant; the loop's own model does without them, as it was measured
+MORE = (
+    Tool("shadow", "shadow", "The latitudes that fit a shadow: its length over the height of what "
+         "throws it, its compass direction and the local time.", "shadow --date 2024-06-21 "
+         "--time 14:00 --utc-offset 2 --bearing 0 --ratio 0.55", "free"),
+    Tool("street", "street", "Open street-level pictures near a point (Panoramax).",
+         "street --lat LAT --lon LON --radius 300", "low"),
+    Tool("refphotos", "refphotos", "Geotagged photos near a point (Wikimedia Commons, Camptocamp); "
+         "with --out they are downloaded.", "refphotos --lat LAT --lon LON --radius-m 500 "
+         "--limit 20 --out {out}/refphotos", "low"),
+)
 
 INSTRUCTIONS = (
     "Finds out where photos were taken. Start with `locate`: it gives the best place known, with "
@@ -48,16 +62,21 @@ class Fault(Exception):
     """An answer that is a protocol error: Fault(code, message[, data])."""
 
 
+def _offered():
+    return (*brain_registry(vision=False), *MORE)
+
+
 def _tools():
-    names = ", ".join(command_names(brain_registry(vision=False)))
+    names = command_names(_offered())
     return [
         {"name": "locate", "title": "Where was this photo taken?",
          "description": "Says where a photo was taken: the place, coordinates, a radius, other "
                         "places it could be, the clues seen, and a page with a map. A vision model "
                         "looks at it once, about 10 s. With quick=false the tools then search for "
-                        "the exact spot, up to 20 minutes: only when the exact spot is wanted. The "
-                        "answer is a LEAD unless it says CONFIRMED. The photo's pixels go to the "
-                        "model's provider; with quick=false also to Yandex's image search.",
+                        "the exact spot, up to 20 minutes, which needs the full installation: only "
+                        "when the exact spot is wanted. The answer is a LEAD unless it says "
+                        "CONFIRMED. The photo's pixels go to the model's provider; with quick="
+                        "false also to Yandex's image search and, if it was set up, Google's.",
          "inputSchema": {
              "type": "object", "required": ["photos"], "additionalProperties": False,
              "properties": {
@@ -70,10 +89,11 @@ def _tools():
                  "quick": {"type": "boolean", "default": True,
                            "description": "only the look; false: also search the exact spot"}}}},
         {"name": "run", "title": "One geolocation tool",
-         "description": f"Runs one of these commands and returns its result: {names}. `help` lists "
-                        "them with usage and cost, `NAME --help` the options of one. One command, "
-                        "no shell. Files are named by their whole path. `ris` uploads the photo to "
-                        "Yandex, `lens` to Google.",
+         "description": f"Runs one of these commands and returns its result: {', '.join(names)}. "
+                        "`help` lists them with usage and cost, `help NAME` the options of one. "
+                        "One command, no shell; a name or path with spaces or an apostrophe goes "
+                        "in double quotes. Files are named by their whole path. `ris` uploads the "
+                        f"photo to Yandex{', `lens` to Google' if 'lens' in names else ''}.",
          "inputSchema": {
              "type": "object", "required": ["command"], "additionalProperties": False,
              "properties": {"command": {
@@ -102,10 +122,20 @@ def _said(text, wrong=False):
 
 def _words(name, given, options):
     """The words after `geochal` for one call; ValueError says what is wrong with it."""
+    known = {"command"} if name == "run" else {"photos", "hint", "quick"}
+    unknown = ", ".join(sorted(set(given) - known))
+    if unknown:
+        raise ValueError(f"unknown: {unknown}")
     if name == "run":
         line = given.get("command")
-        words, wrong = check_command(line if isinstance(line, str) else "",
-                                     brain_registry(vision=False))
+        line = line if isinstance(line, str) else ""
+        if len(line) > 10_000:
+            raise ValueError("this command is too long")
+        try:
+            words, wrong = check_command(re.sub(r"^\s*help\s+([\w-]+)\s*$", r"\1 --help", line),
+                                         _offered())
+        except ValueError as exc:
+            raise ValueError(f"{exc}: put a name with an apostrophe in double quotes") from exc
         if wrong:
             raise ValueError(f"{wrong}; `help` lists the commands")
         return ["--json", *words]
@@ -118,10 +148,8 @@ def _words(name, given, options):
         if not isinstance(photo, str) or not os.path.isabs(photo) or not os.path.isfile(photo):
             raise ValueError(f"photos: no file {photo!r} (the whole path, as this computer names "
                              "it; under WSL C:\\ is /mnt/c/)")
-    unknown = ", ".join(sorted(set(given) - {"photos", "hint", "quick"}))
-    if unknown or not isinstance(quick, bool) or not isinstance(hint, (str, type(None))):
-        raise ValueError(f"unknown: {unknown}" if unknown else
-                         "hint is a text, quick true or false")
+    if not isinstance(quick, bool) or not isinstance(hint, (str, type(None))):
+        raise ValueError("hint is a text, quick true or false")
     return ["locate", *photos, *(["--quick"] if quick else []),
             *([f"--hint={hint}"] if hint else []), *options]
 
@@ -193,15 +221,16 @@ class Server:
             out = cache_dir("mcp", f"{datetime.datetime.now():%Y%m%d-%H%M%S}")
             return self.result(number, _said(
                 "Give every call an --out of its own.\n"
-                + catalog_text("PHOTO", out, brain_registry(vision=False))), modern)
+                + catalog_text("PHOTO", out, _offered())), modern)
+        notes = tempfile.TemporaryFile()
         try:
             words = _words(name, given, self.options)
-        except ValueError as exc:  # the model can mend it, so it is a result, not a fault
+            child = self.running[number] = subprocess.Popen(
+                [*PROGRAM, *words], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=notes,
+                start_new_session=True)
+        except (ValueError, OSError) as exc:  # the model can mend it: a result, not a fault
+            notes.close()
             return self.result(number, _said(str(exc), wrong=True), modern)
-        notes = tempfile.TemporaryFile()
-        child = self.running[number] = subprocess.Popen(
-            [*PROGRAM, *words], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=notes,
-            start_new_session=True)
         threading.Thread(target=self.wait, args=(number, child, notes, token, modern),
                          daemon=True).start()
 
