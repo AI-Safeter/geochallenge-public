@@ -2153,8 +2153,11 @@ ENGINES = {**dict.fromkeys(("match", "vpr", "verify", "scan", "solve", "sites", 
 
 def _needs_setup(command, option, missing):
     from . import util
+    where = util.PROJECT_ROOT
+    if not os.path.exists(os.path.join(where, ".git")):  # a plugin's copy: an update replaces it
+        where = "a clone of https://github.com/AI-Safeter/geochallenge-public"
     return RuntimeError(f"{command} needs the full installation: run `bash setup.sh{option}` in "
-                        f"{util.PROJECT_ROOT} ({missing})")
+                        f"{where} ({missing})")
 
 
 def _check_engine(args):

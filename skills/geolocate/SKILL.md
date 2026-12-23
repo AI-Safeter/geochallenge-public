@@ -43,15 +43,23 @@ the answer is worth more than three that do.
 
 ## 3. The exact spot, up to 20 minutes
 
-Only when it is wanted, and only after `setup.sh` ran in this repository (6 to 18 GB: ask before
-you install it). The tools compare the photo with Street View and reference photos.
+Only when it is wanted. The tools compare the photo with Street View and reference photos, and
+upload it, without its metadata, to Yandex's image search.
 
 ```bash
 "${CLAUDE_SKILL_DIR}/geochal" locate photo.jpg
 ```
 
-It also uploads the photo, without its metadata, to Yandex's image search. To drive the tools
-yourself, follow AGENTS.md at the top of the repository.
+It needs the full installation (6 to 18 GB: ask before you install it). Never install it in a
+plugin's folder, which the next update replaces, but in a clone:
+
+```bash
+git clone https://github.com/AI-Safeter/geochallenge-public && cd geochallenge-public
+bash setup.sh --all --models
+skills/geolocate/geochal locate photo.jpg   # from now on this geochal, not the plugin's
+```
+
+To drive the tools yourself, follow AGENTS.md at the top of the repository.
 
 ## 4. Say how sure it is
 

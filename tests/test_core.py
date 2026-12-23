@@ -136,6 +136,16 @@ class TestSmallInstallation(unittest.TestCase):
                 self.assertIn(f"{words[0]} needs", error)
                 self.assertIn(setup, error)
 
+    def test_an_installed_plugin_is_no_place_for_it(self):  # its next update replaces the folder
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(util, "PROJECT_ROOT", folder):
+            plugin = self.told("vpr", "a.jpg", "b.jpg")[1]
+            os.mkdir(os.path.join(folder, ".git"))
+            clone = self.told("vpr", "a.jpg", "b.jpg")[1]
+        self.assertIn("in a clone of https://github.com/", plugin)
+        self.assertNotIn(folder, plugin)
+        self.assertIn(f"in {folder} ", clone)
+
     def test_a_library_that_is_missing_is_named_with_the_way_to_get_it(self):
         def search(args):
             import playwright.sync_api  # noqa: F401
