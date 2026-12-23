@@ -945,6 +945,13 @@ class TestLocateCommand(RunCase):
             cli.main(["locate", self.image, "--quick", "--hint", "near Kelmora"])
         self.assertIn("near Kelmora", eyes.calls[0]["messages"][-1]["content"])
 
+    def test_a_name_that_starts_with_a_dash_is_no_option_to_the_tools(self):
+        self.at(52.5, 13.4, "-near.jpg")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp)
+        self.assertIn("LEAD: near Kelmora (DE)",
+                      self.looked_at("--quick", "--", "-near.jpg", options=())[2])
+
     def test_a_panorama_keeps_its_own_position(self):
         tags = Image.Exif()
         tags.get_ifd(0x8825).update({1: "N", 2: (52.0, 30.0, 0.0), 3: "E", 4: (13.0, 24.0, 0.0)})

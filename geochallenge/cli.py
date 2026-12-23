@@ -1098,7 +1098,8 @@ def cmd_locate(args):
     import datetime
     from . import answer
     from .util import cache_dir
-    args.photos = _position_first(args.photos)
+    args.photos = _position_first([os.path.join(".", photo) if photo.startswith("-") else photo
+                                   for photo in args.photos])  # no option to the tools
     if not args.out:  # every run its own folder: an earlier answer is never overwritten
         stem = os.path.splitext(os.path.basename(args.photos[0]))[0]
         now = datetime.datetime.now()
