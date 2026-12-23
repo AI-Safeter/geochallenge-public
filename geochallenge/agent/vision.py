@@ -13,6 +13,7 @@ from ..visual import IMAGE_EXTENSIONS
 VIEW_MAX_SIDE = 1600
 VIEW_NAME = "brain_view.jpg"
 LOOK_DIR = "brain_look"
+PHOTOS_DIR = "photos"
 LOOK_MAX = 3
 FOLDER_LIST_MAX = 12
 
@@ -118,11 +119,12 @@ class BrainViews:
     The photo (OUT/brain_view.jpg) goes with every brain call; a crop or a `look`
     file goes with the next call only (``sent`` clears them once a reply parsed).
     A crop of a file that may not be shown is never shown, by `look` either, nor is
-    a crop of such a crop (``refused``).
+    a crop of such a crop (``refused``). ``others``: more photos of the same place; they go
+    along until the first reply, then lie in OUT/photos for a `look`.
     """
 
-    def __init__(self, image, out):
-        self.image, self.out = image, out
+    def __init__(self, image, out, others=()):
+        self.image, self.out, self.others = image, out, list(others)
         try:
             self.view = clean_copy(image, os.path.join(out, VIEW_NAME))
         except Exception as exc:  # before any tool or brain call: no half-seeing run
@@ -131,6 +133,11 @@ class BrainViews:
             raise RuntimeError(f"cannot show the photo to the brain ({type(exc).__name__}: "
                                f"{exc}); {hint}") from exc
         self.pending = []
+        for number, path in enumerate(self.others, 2):
+            name = f"{PHOTOS_DIR}/{number}.jpg"
+            self.pending.append({**clean_copy(path, os.path.join(out, name)),
+                                 "source": f"OUT/{name}",
+                                 "why": "another photo of the same place:"})
         self.count = 0
         self.refused = set()  # real paths of crops made from files that may not be shown
 

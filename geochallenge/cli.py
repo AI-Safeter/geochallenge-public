@@ -984,6 +984,8 @@ def _exit_on_sigterm():
 FIRST_LOOK_MODEL = "sonnet"
 LOOK_HELP = ("the model that looks at the photo before any tool runs. "
              f"Default with --llm claude: {FIRST_LOOK_MODEL}; with another backend ")
+PICTURES_MAX = 8  # of one place, in one question
+PANORAMA_WIDTH = 4480  # of the 360 degrees: a view of 90 degrees gets its 1120 pixels
 
 
 def look_model(look, llm):
@@ -1021,18 +1023,54 @@ def cmd_agent(args):
         reverse_geocoder=reverse_geocoder_cached,
         prelude=tuple(part.strip() for part in args.prelude.split(",") if part.strip()),
         log=lambda line: print(line, file=sys.stderr, flush=True), vision=vision,
-        inventory=vision and not args.no_inventory, looker=looker)
+        inventory=vision and not args.no_inventory, looker=looker,
+        others=getattr(args, "others", ()))
     return final, None
 
 
+def _pictures(photos, out):
+    """The pictures to look at: a 360 degree panorama becomes four normal views (under
+    OUT/photos), the first of which keeps the position the camera wrote into the panorama."""
+    from PIL import Image
+    from .agent.vision import PHOTOS_DIR
+    from .providers.photospheres import cut_views, panorama_in
+    pictures = []
+    for number, photo in enumerate(photos, 1):
+        panorama = panorama_in(photo)
+        if not panorama:
+            pictures.append(photo)
+            continue
+        folder, name = os.path.join(out, PHOTOS_DIR), f"panorama{number}"
+        os.makedirs(folder, exist_ok=True)
+        panorama.thumbnail((PANORAMA_WIDTH, PANORAMA_WIDTH))
+        panorama.save(os.path.join(folder, name + ".png"))
+        views = [view["file"] for view in cut_views(
+            os.path.join(folder, name + ".png"), {"id": name}, folder, yaws=4, fov=90.0,
+            pitches=(0.0,), size=(1120, 840))]
+        with Image.open(photo) as whole, Image.open(views[0]) as view:
+            position = dict(whole.getexif().get_ifd(0x8825))  # the GPS block
+            if position:
+                tags = Image.Exif()
+                tags[0x8825] = position
+                view.load()
+                view.save(views[0], quality=92, exif=tags)
+        pictures += views
+    if len(pictures) > PICTURES_MAX:
+        raise ValueError(f"{len(pictures)} pictures to look at; at most {PICTURES_MAX} pictures "
+                         "of one place (a panorama counts as four)")
+    return pictures
+
+
 def cmd_locate(args):
-    """One photo in, one place out, with nobody driving: `agent` with the measured defaults."""
+    """Photos of one place in, one place out, with nobody driving: `agent` with the measured
+    defaults."""
     import datetime
     from .util import cache_dir
     if not args.out:  # every run its own folder: an earlier answer is never overwritten
-        stem = os.path.splitext(os.path.basename(args.image))[0]
+        stem = os.path.splitext(os.path.basename(args.photos[0]))[0]
         now = datetime.datetime.now()
         args.out = cache_dir("locate", f"{stem}-{now:%Y%m%d-%H%M%S-%f}")
+    args.image, *args.others = _pictures(args.photos, args.out)
     if args.quick:
         args.max_steps, args.prelude, args.no_inventory = 0, "exif", True
     final, _text = cmd_agent(args)
@@ -2028,7 +2066,10 @@ def build_parser():
                        help="where was this photo taken? One command, nobody driving: a "
                             "vision model looks at it, then the agent and its tools try to pin "
                             "the exact spot")
-    p.add_argument("image")
+    p.add_argument("photos", nargs="+", metavar="PHOTO",
+                   help="more photos of the same place (other directions, the signs nearby) make "
+                        "the look better; a 360 degree panorama is looked at in four views. The "
+                        "tools work on the first")
     p.add_argument("--quick", action="store_true",
                    help="only the look (seconds): no search, no matching, no GPU")
     p.add_argument("--out", help="run folder (default: a new one under the cache)")

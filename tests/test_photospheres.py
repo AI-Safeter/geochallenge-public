@@ -384,5 +384,33 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual([record["kind"] for record in records], ["not_query_image"])
 
 
+class TestPanoramaPhoto(unittest.TestCase):
+    """A 360 degree panorama is known by its shape and by its right edge going on at its left."""
+
+    def told(self, columns, size=(2048, 1024), black_below=0):
+        import numpy as np
+        from PIL import Image
+        level = np.interp(np.arange(size[0]), np.linspace(0, size[0], len(columns)), columns)
+        pixels = np.repeat(np.tile(level.astype(np.uint8), (size[1], 1))[..., None], 3, 2)
+        pixels = np.concatenate([pixels, np.zeros((black_below, size[0], 3), np.uint8)])
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "photo.png")
+            Image.fromarray(pixels).save(path)
+            whole = photospheres.panorama_in(path)
+            return whole and whole.size
+
+    def test_the_edges_meet(self):
+        self.assertEqual(self.told([10, 200, 60, 10]), (2048, 1024))
+
+    def test_black_rows_that_a_download_left_below_are_cut_off(self):
+        self.assertEqual(self.told([10, 200, 60, 10], black_below=80), (2048, 1024))
+        self.assertIsNone(self.told([10, 200, 60, 10], size=(2048, 1104)))
+
+    def test_an_ordinary_photo(self):
+        self.assertIsNone(self.told([10, 200, 60, 40]))  # as wide, but its edges do not meet
+        self.assertIsNone(self.told([10, 200, 60, 10], size=(2048, 1536)))  # another shape
+        self.assertIsNone(self.told([90, 90]))  # one flat colour: nothing to tell
+
+
 if __name__ == "__main__":
     unittest.main()

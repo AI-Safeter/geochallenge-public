@@ -38,6 +38,10 @@ SCAN_HALF_KM = 25.0  # half the side of the scanned box; a run does its 16 middl
 ESTIMATE_SYSTEM = "You are a helpful assistant."
 ESTIMATE_PROMPT = """Where was this photo taken? Give your best guess as coordinates, then the other places it could be. Answer with JSON only: {"candidates": [{"lat": <number>, "lon": <number>, "country": "<English name>", "place": "<region or town>", "p": <probability 0-1>}, ...], "radius_km": <you are 80% sure the spot is this close to the first>, "clues": ["<short, at most 8>"]}
 Your best guess comes first, then 2 to 5 others in different regions or countries; the probabilities add up to at most 1."""
+# Measured 2026-12-23 on 80 GeoGuessr places: one view 0.912 of the top score and 32% within
+# 25 km, four views in one question 0.936 and 46%
+SEVERAL = ("Where was this photo taken?", "Where were these {} pictures taken? They show one "
+           "place in different directions.")
 
 
 def _number(value):
@@ -83,15 +87,18 @@ def place_name(place):
 def take_estimate(looker, views, out, record):
     """One look of the model ``looker``: (answer, None), also written to OUT/estimate.json, or
     (None, why) when it named no place. A call that failed raises its LLMError."""
-    photo = clean_copy(views.image, os.path.join(out, LOOK_DIR, "first_look.jpg"), PHOTO_MAX_SIDE)
+    photos = [clean_copy(path, os.path.join(out, LOOK_DIR, f"first_look{number or ''}.jpg"),
+                         PHOTO_MAX_SIDE)["path"]
+              for number, path in enumerate([views.image, *views.others])]
+    question = ESTIMATE_PROMPT if len(photos) == 1 else ESTIMATE_PROMPT.replace(
+        SEVERAL[0], SEVERAL[1].format(len(photos)))
     path = os.path.join(out, ESTIMATE_FILE)
     with contextlib.suppress(FileNotFoundError):  # an earlier run's, when OUT is reused
         os.remove(path)
     started, entry = time.time(), {"step": 0, "model": looker.model}
     try:
         reply = looker.complete([{"role": "system", "content": ESTIMATE_SYSTEM},
-                                 {"role": "user", "content": ESTIMATE_PROMPT}],
-                                attachments=[photo["path"]])
+                                 {"role": "user", "content": question}], attachments=photos)
     except Exception as exc:  # LLM boundary: the tools may still find the place
         record({**entry, "phase": "estimate_error", "error": f"{type(exc).__name__}: {exc}"[:600]})
         if isinstance(exc, LLMError):

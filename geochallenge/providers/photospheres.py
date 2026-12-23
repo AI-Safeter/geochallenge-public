@@ -254,6 +254,29 @@ def download_equirect(pano, max_width=MAX_WIDTH):
     return out
 
 
+def panorama_in(path):
+    """The picture when a photo is a full 360 degree panorama (twice as wide as high, its right
+    edge going on at its left), without black rows that a download left below it; else None.
+    Of 80 Street View panoramas the step from edge to edge was at most 1.45 times the usual step
+    between columns, of 300 photos cropped to this shape at least 1.89 times."""
+    import numpy as np
+    from PIL import Image
+    with Image.open(path) as picture:
+        width, height = picture.size
+        if width < 2000 or not 1.7 < width / height < 2.01:
+            return None
+        whole = picture.convert("RGB")
+    rows = min(height, width // 2)
+    below = whole.crop((0, rows + 8, width, height)) if height > rows + 8 else None
+    if below and max(high for _low, high in below.getextrema()) > 12:
+        return None
+    whole = whole.crop((0, 0, width, rows))
+    small = np.asarray(whole.resize((512, 256), Image.BOX), dtype=float)
+    steps = np.abs(small - np.roll(small, 1, axis=1)).mean(axis=(0, 2))  # the first: over the edge
+    usual = np.median(steps[1:])
+    return whole if usual > 0.1 and steps[0] <= 1.7 * usual else None
+
+
 def cut_views(path, pano, out_dir, yaws=8, fov=70.0, pitches=(0.0, 10.0), size=(512, 384)):
     """Perspective views of the equirect: yaws evenly around, two pitches."""
     import numpy as np

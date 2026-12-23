@@ -3,6 +3,7 @@ what may replace it. Offline: fake models and tools, made-up places."""
 import contextlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -708,6 +709,44 @@ class TestPhotoGps(RunCase):
         self.assertEqual((named["verdict"], named["location"]["lat"]), ("LEAD", GLENMOOR[0]))
 
 
+class TestSeveralPhotos(RunCase):
+    """More photos of the same place: every one is looked at, the tools work on the first."""
+
+    def setUp(self):
+        super().setUp()
+        self.others = [os.path.join(self.tmp, name) for name in ("b.jpg", "c.jpg")]
+        for path, size in zip(self.others, ((300, 200), (200, 300))):
+            Image.new("RGB", size, (200, 40, 40)).save(path)
+
+    def sizes(self, call):
+        shown = []
+        for path in call["attachments"]:
+            with Image.open(path) as picture:
+                shown.append(picture.size)
+        return shown
+
+    def test_the_look_sees_all_of_them_in_one_question(self):
+        eyes = Model(FORTVILLE_LOOK)
+        self.agent(eyes, others=self.others)
+        (call,) = eyes.calls
+        self.assertEqual(self.sizes(call), [(640, 480), (300, 200), (200, 300)])
+        question = call["messages"][-1]["content"]
+        self.assertTrue(question.startswith("Where were these 3 pictures taken? They show one "
+                                            "place in different directions. Give your best guess"))
+        self.assertEqual(question[question.index("Answer with JSON"):],
+                         first.ESTIMATE_PROMPT[first.ESTIMATE_PROMPT.index("Answer with JSON"):])
+
+    def test_the_brain_sees_the_others_once_and_may_look_again(self):
+        self.agent(Model(FORTVILLE_LOOK), others=self.others, inventory=True, brain=(
+            "{}", json.dumps({"thought": "x", "command": "look OUT/photos/2.jpg"}), NONE))
+        inventory, opening, second = self.brain.calls[:3]
+        for call in (inventory, opening):
+            self.assertEqual(self.sizes(call), [(640, 480), (300, 200), (200, 300)])
+        self.assertIn("2. another photo of the same place: OUT/photos/2.jpg",
+                      opening["messages"][-1]["content"])
+        self.assertEqual(self.sizes(second), [(640, 480), (300, 200)])  # only the one it asked for
+
+
 class TestLocateCommand(RunCase):
     def locate(self, *options, replies=(FORTVILLE_LOOK,), command="locate"):
         streams = [mock.Mock(returncode=0, stderr="", stdout=json.dumps(
@@ -761,6 +800,49 @@ class TestLocateCommand(RunCase):
         Image.new("RGB", (64, 48)).save(self.image, exif=tags)
         self.assertIn("LEAD: unnamed place 52.500000,13.400000 +/- 0.1 km",
                       self.locate("--quick")[2])
+
+    def looked_at(self, *photos, options=("--quick",)):
+        eyes = Model(FORTVILLE_LOOK)
+        with mock.patch("geochallenge.agent.make_llm", return_value=eyes), \
+                mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": self.tmp}), \
+                contextlib.redirect_stdout(io.StringIO()) as printed, \
+                contextlib.redirect_stderr(io.StringIO()):
+            status = cli.main(["locate", *photos, *options])
+        sizes = []
+        for path in eyes.calls[0]["attachments"] if eyes.calls else []:
+            with Image.open(path) as picture:
+                sizes.append(picture.size)
+        return status, sizes, printed.getvalue()
+
+    def panorama(self, exif=None):
+        width = 4000
+        level = [int(100 + 90 * math.sin(2 * math.pi * x / width)) for x in range(width)]
+        strip = Image.new("L", (width, 1))
+        strip.putdata(level)
+        path = os.path.join(self.tmp, "panorama.jpg")
+        strip.resize((width, width // 2)).convert("RGB").save(
+            path, **({} if exif is None else {"exif": exif}))
+        return path
+
+    def test_several_photos_and_panoramas_make_one_question(self):
+        other = os.path.join(self.tmp, "other.jpg")
+        Image.new("RGB", (300, 200)).save(other)
+        four = [(1120, 840)] * 4
+        for photos, shown in (((self.image, other), [(640, 480), (300, 200)]),
+                              ((self.panorama(),), four),
+                              ((self.image, self.panorama()), [(640, 480), *four])):
+            status, sizes, text = self.looked_at(*photos)
+            self.assertEqual((status, sizes), (0, shown))
+            self.assertIn("LEAD: Fortville, Germany", text)
+        status, sizes, text = self.looked_at(self.panorama(), self.panorama(), self.image)
+        self.assertEqual((status, sizes), (1, []))
+        self.assertIn("at most 8 pictures", text)
+
+    def test_a_panorama_keeps_its_own_position(self):
+        tags = Image.Exif()
+        tags.get_ifd(0x8825).update({1: "N", 2: (52.0, 30.0, 0.0), 3: "E", 4: (13.0, 24.0, 0.0)})
+        self.assertIn("LEAD: unnamed place 52.500000,13.400000 +/- 0.1 km",
+                      self.looked_at(self.panorama(tags))[2])
 
     def test_every_run_has_its_own_folder_and_json(self):
         folders = set()

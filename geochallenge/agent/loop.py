@@ -1932,7 +1932,7 @@ def prelude_final(evidence, region_rows):
 def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
               execute=None, prelude=PRELUDE_TOOLS,
               max_seconds=None, tool_timeout=1200, reverse_geocoder=None,
-              log=None, vision=False, inventory=False, looker=None):
+              log=None, vision=False, inventory=False, looker=None, others=()):
     """Run the tool-calling loop; returns the final answer dict.
 
     ``llm`` needs ``complete(messages, tools)``; ``execute`` is an optional
@@ -1948,6 +1948,8 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     ``looker`` (with ``vision``): the model of the first look (estimate.py, OUT/estimate.json),
     asked before anything else. Its answer stands unless a record may replace it
     (:func:`_may_replace`), so with ``max_steps`` 0 and no prelude it is the run's answer.
+    ``others`` (with ``vision``): more photos of the same place; the look and the brain's first
+    calls see them, the tools work on ``image``.
 
     ``prelude`` entries "tool:auto" run only when their gate says they can add something
     (sites_skip_reason).
@@ -1961,7 +1963,8 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     is the answer the prelude's records alone give, before any brain decision.
     """
     os.makedirs(out, exist_ok=True)
-    views = BrainViews(image, out) if vision else None  # an unreadable photo fails here
+    # an unreadable photo fails here
+    views = BrainViews(image, out, others) if vision else None
     trace_path = os.path.join(out, "trace.jsonl")
     executor = execute or Executor().run
     state = {"image": image, "out": out, "step": 0,
