@@ -85,6 +85,12 @@ class TestPlaces(unittest.TestCase):
         self.assertEqual(found["places"], [{"country": "Germany", "place": "Fortville",
                                    "lat": 48.1, "lon": 11.6, "p": 0.5}])
 
+    def test_a_long_name_is_not_cut_within_a_word(self):
+        name = ("Highway 7 along the north shore of the lake, Fortville National Park, "
+                "near Kelmora station")
+        found, _ = first.parse_look(look(("Germany", name, FORTVILLE, 0.9)))
+        self.assertEqual(found["name"], name + ", Germany")
+
     def test_probabilities_never_add_up_to_more_than_one(self):
         found, _ = first.parse_look(look(("Germany", "Fortville", FORTVILLE, 1.5),
                                          ("Germany", "Kelmora", KELMORA, 0.5)))

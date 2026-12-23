@@ -79,11 +79,13 @@ map loads the map from openstreetmap.org when you open it.
 ```
 
 Then ask "where was photo.jpg taken?". The [skill](skills/geolocate/SKILL.md) takes the quick
-look, tests it with the tools and says how sure it is. On its first use it installs three small
-libraries under `~/.cache/geochallenge`. For the exact spot too, [install
-everything](#install-everything) in a clone and start `claude --plugin-dir
-/path/to/geochallenge-public`: that uses the clone where it is (`/plugin install` from it would
-copy the whole installation).
+look, tests it with the tools and says how sure it is. Once you have let Claude use it, the look
+and the lookups run without further questions; the full search, which uploads the photo, does not.
+On its first use it installs three small libraries under `~/.cache/geochallenge`.
+
+For the exact spot too, [install everything](#install-everything) in a clone and start
+`claude --plugin-dir /path/to/geochallenge-public`: that uses the clone where it is
+(`/plugin install` from it would copy the whole installation).
 
 **Claude Desktop, Cursor and other programs that speak MCP** (Model Context Protocol) get two
 tools, `locate` and `run` (any of the [single tools](#the-tools)), from a clone of this

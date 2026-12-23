@@ -24,7 +24,7 @@ def read(*parts):
 class TestFiles(unittest.TestCase):
     def test_the_head_of_the_skill(self):
         head = re.match(r"---\n(.*?)\n---\n", read("skills", "geolocate", "SKILL.md"), re.S)[1]
-        fields = dict(line.split(": ", 1) for line in head.splitlines())
+        fields = dict(line.split(": ", 1) for line in head.replace("\n  ", " ").splitlines())
         self.assertEqual(fields["name"], os.path.basename(SKILL))  # the Agent Skills rule
         self.assertLess(len(fields["description"]), 1024)
         self.assertLess(len(fields["compatibility"]), 500)
@@ -36,6 +36,22 @@ class TestFiles(unittest.TestCase):
         for line in shown:
             with self.subTest(line):
                 build_parser().parse_args(shlex.split(line))
+
+    def test_what_runs_without_being_asked_for(self):
+        """The full search sends the photo to a search service: that is asked. A model writes the
+        launcher's path with or without the quotes; the rules are for both."""
+        head, body = read("skills", "geolocate", "SKILL.md").split("\n---\n", 1)
+        start = '"${CLAUDE_SKILL_DIR}/geochal" '
+        free = re.findall(r"^  Bash\((.+) \*\)$", head, re.M)
+        shown = re.findall(rf"^{re.escape(start)}.+?(?= +#|$)", body, re.M)
+        for lines in (shown, [line.replace('"', "", 2) for line in shown]):
+            rules = [rule + " " for rule in free if rule[0] == lines[0][0]]
+            asked = [line for line in lines if not line.startswith(tuple(rules))]
+            self.assertEqual([line.split("geochal")[1].strip('" ') for line in asked],
+                             ["locate photo.jpg"])
+            self.assertGreaterEqual(len(rules), 9)
+            for rule in rules:
+                self.assertTrue(any(line.startswith(rule) for line in lines), rule)
 
     def test_the_repository_is_a_marketplace_with_one_plugin(self):
         plugin = json.loads(read(".claude-plugin", "plugin.json"))

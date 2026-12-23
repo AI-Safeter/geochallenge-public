@@ -63,7 +63,7 @@ def parse_look(text):
             if lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180:
                 continue
             places.append({"country": _clean(item.get("country"), 60),
-                           "place": _clean(item.get("place"), 80), "lat": lat, "lon": lon,
+                           "place": _clean(item.get("place"), 120), "lat": lat, "lon": lon,
                            "p": min(max(0.0, _number(item.get("p"))), 100.0)})
         if not places:
             continue

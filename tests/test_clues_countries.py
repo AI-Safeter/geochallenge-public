@@ -1,6 +1,9 @@
+import contextlib
 import importlib.util
+import io
 import unittest
 
+from geochallenge.cli import build_parser
 from geochallenge.clues import countries
 from geochallenge.clues.countries import clue_search_many, clues_to_countries
 
@@ -138,6 +141,15 @@ class TestClueTables(unittest.TestCase):
         result = clue_search_many(["anything"])
         self.assertEqual(result["results"], [])
         self.assertIn("build_clue_tables.py guidebook", result["note"])
+
+
+class TestHelp(unittest.TestCase):
+    def test_it_names_every_kind_of_fact(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), self.assertRaises(SystemExit):
+            build_parser().parse_args(["clues-to-countries", "--help"])
+        for kind in countries.FACT_TABLES:
+            self.assertIn(kind, printed.getvalue())
 
 
 if __name__ == "__main__":

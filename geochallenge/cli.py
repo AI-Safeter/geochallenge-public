@@ -1986,7 +1986,10 @@ def build_parser():
     p = sub.add_parser("clues-to-countries", parents=[common],
                        help="additive country evidence from worldwide clue tables")
     p.add_argument("facts", nargs="?", help="JSON file: {type: value}, [[type, value]] or [\"type=value\"]")
-    p.add_argument("--fact", action="append", help="type=value, repeatable")
+    p.add_argument("--fact", action="append",
+                   help="type=value, repeatable; types: script, language, letter, street_word, "
+                        "phone, domain, postcode, brand, currency_symbol, plate_format, "
+                        "plate_colour, driving_side, road_ref")
     p.set_defaults(func=cmd_clues_to_countries)
 
     p = sub.add_parser("country-tips", parents=[common],
