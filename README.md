@@ -21,10 +21,11 @@ geochal locate photo.jpg                                  # the same, then it lo
 | to measure a model | [the benchmark harness](docs/benchmark.md): frozen photo sets, scores, paired comparisons |
 
 **How good is it?** On 400 random photos that no version had seen, the quick answer scored 0.884
-of the highest possible GeoGuessr score. The same model without this package scored 0.885: from
-one photo you get what Claude Sonnet sees in it, not more. The package adds
+of the highest possible GeoGuessr score, on 700 others 0.902. The same model without this package
+scored 0.885 and 0.905: from one photo you get what Claude Sonnet sees in it, not more. The
+package adds
 
-- how sure the answer is: its radius held the true place for 317 of the 400 photos;
+- how sure the answer is: its radius held the true place for 905 of these 1,100 photos;
 - more from several photos of one place: 0.936 instead of 0.912;
 - sometimes the exact spot. [All results](#results), with what does not work yet.
 
@@ -196,6 +197,14 @@ the code frozen before those 300 photos were drawn.
   Sonnet had 0.861. The question was changed after it, hence this second test.
 - A model may have met the photos of a public set in its training. It cannot have met those
   taken this month, and no list existed of the Street View points, which were drawn here.
+- A third test (2026-12-23) on 700 new photos, 300 GeoGuessr locations, 300 random Street View
+  points and 100 of OpenStreetView-5M, says the same: 0.902 against 0.905, difference -0.003
+  (-0.008 to +0.002). The radius held the true place for 588 of the 700.
+- **Tried in that test and left out**: moving the answer to the best match among 300,000 known
+  Street View places (encoder and index of [NeuroGuessr 2](https://github.com/bednarjosef/neuroguessr-2)).
+  Of the 600 Street View photos 255 instead of 214 were then within 25 km, but the score was only
+  +0.007 above plain Sonnet (-0.002 to +0.015), and photos of other cameras got worse. On photos
+  used in development it had looked like +0.036.
 
 ### Several photos of one place
 

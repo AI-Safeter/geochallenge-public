@@ -77,7 +77,7 @@ With `--llm claude` (and always in `locate`) the run begins with a look: Sonnet,
 model that `--look` names (in `locate` with another backend, its `--model`), sees the photo
 (or up to 8 photos of the place) once and gives its best guess as coordinates, how near it
 believes that is, and the other places it could be. That guess is the run's answer. Its
-radius is the model's own made a quarter wider, which held the true place for 317 of 400 new
+radius is the model's own made a quarter wider, which held the true place for 905 of 1,100 new
 photos ([results](../README.md#results)). It is always a LEAD and stands until something
 better replaces it:
 
