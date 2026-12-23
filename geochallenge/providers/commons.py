@@ -2,11 +2,11 @@
 
 Geosearch, category and title-search file lists (thumb URLs), coordinates and categories
 of file titles in batches, licence/author attribution and the structured-data camera
-pose. Each call goes through ``fetch(url, params) -> reply``: _patient_json by default
-(per-host request spacing, 429 back-off, a busy backend asked again); corridor passes its
-disk-cached fetch and tests pass stubs. Each caller picks its own prop/iiprop/width:
-corridor's cache key is the request URL, so its parameters and their order must stay as they
-are.
+pose. Each call goes through ``fetch(url, params) -> reply``: util.polite_json by default
+(per-host request spacing, 429 back-off); `commons` and `refphotos` pass patient_json,
+corridor its disk-cached fetch, and tests pass stubs. Each caller picks its own
+prop/iiprop/width: corridor's cache key is the request URL, so its parameters and their
+order must stay as they are.
 """
 import html
 import re
@@ -60,8 +60,9 @@ def _coord(page, meta):
 
 # ---------------------------------------------------------------- requests and replies
 
-def _patient_json(url, params):
-    """util.polite_json; a busy backend is asked again after each of API_RETRY_DELAYS."""
+def patient_json(url, params):
+    """util.polite_json; a busy backend is asked again after each of API_RETRY_DELAYS. For a
+    command that asks once: `sites` and `ris` ask about many files, one after the other."""
     for delay in (*API_RETRY_DELAYS, None):
         data = util.polite_json(url, params)
         if delay is None or util._api_error_code(data) not in TRANSIENT_API_ERRORS:
@@ -70,16 +71,21 @@ def _patient_json(url, params):
 
 
 def query(params, fetch=None):
-    """One Commons API GET: ``fetch(API, params)``, _patient_json by default."""
-    return (fetch or _patient_json)(API, params)
+    """One Commons API GET: ``fetch(API, params)``, util.polite_json by default."""
+    return (fetch or util.polite_json)(API, params)
+
+
+def error_text(data):
+    """What a MediaWiki error reply says."""
+    error = data["error"]
+    return (": ".join(str(error[key]) for key in ("code", "info") if error.get(key))
+            if isinstance(error, dict) else str(error))
 
 
 def raise_api_error(data):
     """A MediaWiki error reply (maxlag, rate limit) is a failed call, not an empty answer."""
     if isinstance(data, dict) and "error" in data:
-        error = data["error"]
-        raise RuntimeError("Commons API error: " + str(
-            error.get("code") or error.get("info") if isinstance(error, dict) else error))
+        raise RuntimeError("Commons API error: " + error_text(data))
 
 
 def pages(data):
@@ -114,7 +120,7 @@ def geosearch(lat, lon, radius=300, limit=30):
     """Geotagged photos near a point with description, licence, distance and bearing
     (the `commons` command); near-duplicate photo series collapse to the closest."""
     data = query(geosearch_params(lat, lon, radius, limit, "imageinfo|coordinates",
-                                  "url|extmetadata|size"))
+                                  "url|extmetadata|size"), patient_json)
     raise_api_error(data)
     items = []
     for page in pages(data).values():
@@ -277,14 +283,14 @@ def file_metadata(titles, fetch=None, max_continue=5):
     return meta
 
 
-def camera_pose(titles):
+def camera_pose(titles, fetch=None):
     """{title: {pov: (lat, lon), heading}} from the files' structured data: camera
     point-of-view coordinates (P1259) and heading (P7787), one wbgetentities call."""
     out = {}
     if not titles:
         return out
     data = query({"action": "wbgetentities", "format": "json", "sites": "commonswiki",
-                  "titles": "|".join(titles), "props": "claims|sitelinks"})
+                  "titles": "|".join(titles), "props": "claims|sitelinks"}, fetch)
     for entity in (data.get("entities") or {}).values():
         title = ((entity.get("sitelinks") or {}).get("commonswiki") or {}).get("title")
         if not title:

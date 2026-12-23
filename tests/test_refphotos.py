@@ -60,9 +60,24 @@ class TestBusyCommons(unittest.TestCase):
         self.assertEqual((status, told["count"]), (0, 0))
         self.assertIn("no answer from Wikimedia Commons", told["warning"])
 
-    def test_a_real_error_is_told_at_once(self):
-        status, told, pauses = self.ask("commons", {"error": {"code": "badvalue"}})
-        self.assertEqual((status, pauses, "badvalue" in told["error"]), (1, [], True))
+    def test_a_real_error_is_told_at_once_in_the_words_of_commons(self):
+        info = 'The value "20000" for parameter "ggsradius" must be between 10 and 10,000.'
+        for command, field in (("commons", "error"), ("refphotos", "warning")):
+            status, told, pauses = self.ask(command, {"error": {"code": "outofrange",
+                                                                "info": info}})
+            self.assertEqual((status, pauses), (int(field == "error"), []))
+            self.assertIn(info, told[field])
+
+    def test_a_search_over_many_places_asks_each_once(self):  # `sites` has 20 minutes in all
+        from geochallenge.sites import commons_coords
+        cache = mock.Mock(get=mock.Mock(return_value=None))
+        for search in (lambda: self.assertRaisesRegex(RuntimeError, "too-busy", commons.
+                                                      geosearch_thumbs, 48.1, 11.6),
+                       lambda: commons_coords("File:Mill Lane.jpg", cache)):
+            with mock.patch.object(util, "polite_json", return_value=self.BUSY) as asked, \
+                    mock.patch.object(commons.time, "sleep") as slept:
+                search()
+            self.assertEqual((asked.call_count, slept.call_count), (1, 0))
 
     def test_what_came_before_is_kept(self):
         busy = [self.BUSY] * (1 + len(commons.API_RETRY_DELAYS))

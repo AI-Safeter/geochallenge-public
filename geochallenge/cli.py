@@ -2210,8 +2210,8 @@ def call(args):
         raise _needs_setup(args.command, "", exc) from exc
     services = ", ".join(sorted(set(util.unanswered[before:])))
     if services and isinstance(obj, dict):
-        warning = (f"no answer from {services}: a place not found here may exist, and others "
-                   "of the same name may be missing")
+        warning = (f"no answer from {services}: what is known there is missing here, so a "
+                   "place or photo not found may still exist")
         obj = {"warning": warning, **obj}
         text = text and f"warning: {warning}\n{text}"
     return obj, text

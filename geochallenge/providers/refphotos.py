@@ -22,14 +22,15 @@ def commons_near(lat, lon, radius_m=2000, limit=100):
     while len(rows) < limit:
         data = commons.query({**commons.geosearch_params(
             lat, lon, radius_m, 50, "imageinfo|coordinates", "url|extmetadata|size",
-            width=1600), **cont})
-        if "error" in data:  # busy or a rate limit: not "none there"
-            util.no_answer("Wikimedia Commons")
+            width=1600), **cont}, commons.patient_json)
+        if "error" in data:  # busy, a rate limit, a radius it does not take: not "none there"
+            util.no_answer(f"Wikimedia Commons ({commons.error_text(data)})")
             break
         pages = commons.pages(data)
         if not pages:
             break
-        sdc = commons.camera_pose([page["title"] for page in pages.values()])
+        sdc = commons.camera_pose([page["title"] for page in pages.values()],
+                                  commons.patient_json)
         for page in pages.values():
             detail = (page.get("imageinfo") or [{}])[0]
             meta = detail.get("extmetadata") or {}
