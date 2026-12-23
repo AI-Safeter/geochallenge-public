@@ -1,5 +1,11 @@
 import math
+import os
+import sys
+import tempfile
 import unittest
+from unittest import mock
+
+from PIL import Image
 
 from geochallenge import horizon_verify as hv
 
@@ -52,6 +58,24 @@ class TestProfileScore(unittest.TestCase):
         stronger = 10.0 * np.sin(t)
         self.assertGreater(profile_score(stronger, 5.0 * np.sin(t)),
                            profile_score(expected, 5.0 * np.sin(t)))
+
+
+class TestCopernicusTile(unittest.TestCase):
+    """One degree of heights; north of 50 degrees a tile has fewer columns than rows."""
+
+    def test_a_tile_is_read_with_pillow_alone_and_by_its_own_width(self):
+        np = _np()
+        heights = np.arange(24, dtype=np.float32).reshape(6, 4)
+        with tempfile.TemporaryDirectory() as folder:
+            Image.fromarray(heights).save(os.path.join(folder, "N52_00_E013_00_copernicus.tif"))
+            with mock.patch.object(hv, "cache_dir", return_value=folder), \
+                    mock.patch.object(hv, "http_bytes", side_effect=AssertionError), \
+                    mock.patch.dict(sys.modules, {"tifffile": None}):  # setup.sh has none
+                tile = hv.copernicus_tile(52.5, 13.4)
+        self.assertEqual(tile.shape, (3601, 3601))
+        self.assertEqual([tile[row, column] for row in (0, -1) for column in (0, -1)],
+                         [0, 3, 20, 23])  # the four corners
+        self.assertEqual(tile[1800, 1800], 10)  # row 2 of 6, column 2 of 4
 
 
 if __name__ == "__main__":

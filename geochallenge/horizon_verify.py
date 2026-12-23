@@ -110,6 +110,7 @@ def horizon_layers(lat, lon, dem=None, eye=1.6, azimuth_step=AZIMUTH_STEP, dista
 
 def copernicus_tile(lat, lon, timeout=300):
     """Copernicus 30 m DEM resampled to the SRTM 3601 grid (keyless AWS bucket)."""
+    from PIL import Image
     np = _np()
     lat0, lon0 = math.floor(lat), math.floor(lon)
     short = (f"{'N' if lat0 >= 0 else 'S'}{abs(lat0):02d}_00_"
@@ -121,12 +122,11 @@ def copernicus_tile(lat, lon, timeout=300):
         raw = http_bytes(COPERNICUS_URL.format(tile=name), timeout=timeout)
         with open(path, "wb") as handle:
             handle.write(raw)
-    import tifffile
-    with tifffile.TiffFile(path) as tif:
-        array = tif.pages[0].asarray().astype(float)
-    source = array.shape[0]
-    index = (np.arange(3601) / 3600.0 * (source - 1)).round().astype(int)
-    return array[np.ix_(index, index)]
+    with Image.open(path) as picture:
+        array = np.asarray(picture, dtype=float)
+    rows, columns = ((np.arange(3601) / 3600.0 * (size - 1)).round().astype(int)
+                     for size in array.shape)  # north of 50 degrees it has fewer columns
+    return array[np.ix_(rows, columns)]
 
 
 def tile_for(lat, lon, dem="srtm"):

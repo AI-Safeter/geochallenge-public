@@ -31,6 +31,14 @@ class TestTextOutput(unittest.TestCase):
             util.PRETTY = old
         self.assertEqual(buffer.getvalue().strip(), '{"a":[1,2],"b":"x"}')
 
+    def test_a_plate_answer_says_which_countries_it_knows(self):  # an Italian plate fits
+        from geochallenge.clues.plate import FORMATS, match   # the Mercosur format
+        for text in ("AB 123 CD", "ZZZZ"):
+            told = match(text)["covers"]
+            for known in FORMATS:
+                self.assertIn(known["country"], told)
+        self.assertEqual([row["code"] for row in match("AB 123 CD")["candidates"]], ["AR"])
+
     def test_plate_and_word_hint_say_no_coverage(self):
         from geochallenge.clues.plate import match
         from geochallenge.clues.vocab import hint

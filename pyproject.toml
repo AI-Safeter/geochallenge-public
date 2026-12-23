@@ -15,7 +15,6 @@ dependencies = []
 [project.optional-dependencies]
 # `locate --quick`: numpy for panoramas, pi-heif (1.4.0 is not built for 3.15) for iPhone pictures
 images = ["Pillow", "numpy", "pi-heif; python_version < '3.15'"]
-ocr = ["rapidocr", "onnxruntime"]  # setup.sh builds .cache/venv_ocr with pinned versions
 
 [project.scripts]
 geochal = "geochallenge.cli:main"

@@ -2,8 +2,8 @@
 
 The text engine is a pretrained ONNX model (Apache-2.0) run on CPU by
 ``onnxruntime`` inside ``.cache/venv_ocr``; this client only speaks JSON lines
-with ``ocr_worker.py``. When the venv or an engine is missing the command
-answers with a clear stub instead of failing.
+with ``ocr_worker.py``. When the venv or an engine is missing ``ocr`` returns a
+stub with an ``error`` instead of failing; the command says what to install.
 """
 import json
 import os
@@ -47,8 +47,7 @@ class OcrSession(JsonLinesSession):
 
     def _missing(self):
         if not os.path.exists(venv_python()):
-            return (f"no OCR engine installed: {VENV} is missing "
-                    f"(rapidocr + onnxruntime live there)")
+            return f"no OCR engine installed: {VENV} is missing (bash setup.sh --all builds it)"
         return None
 
     def _worker(self):

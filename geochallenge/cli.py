@@ -1919,7 +1919,8 @@ def build_parser():
     p.add_argument("--seed", type=int, default=0)
     p.set_defaults(func=cmd_coverage)
 
-    p = sub.add_parser("plate", parents=[common], help="narrow countries by licence-plate format")
+    p = sub.add_parser("plate", parents=[common],
+                       help="which of nine South American countries a licence-plate format fits")
     p.add_argument("plate")
     p.set_defaults(func=cmd_plate)
 
