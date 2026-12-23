@@ -1,9 +1,11 @@
 """The agent skill: its launcher, and that what SKILL.md and the plugin files say is true."""
+import argparse
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,11 +18,20 @@ from geochallenge.clues.plate import match
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL = os.path.join(ROOT, "skills", "geolocate")
 ELSEWHERE = "/opt/homebrew/bin:/usr/local/bin"  # searched by the launcher too
+SYSTEM = "/usr/bin:/bin"
 
 
 def read(*parts):
     with open(os.path.join(ROOT, *parts), encoding="utf-8") as handle:
         return handle.read()
+
+
+def options(command):
+    """The options of one command, as its parser knows them: --quick, --hint, ..."""
+    commands = next(action for action in build_parser()._actions
+                    if isinstance(action, argparse._SubParsersAction))
+    return [name for action in commands.choices[command]._actions
+            for name in action.option_strings]
 
 
 class TestFiles(unittest.TestCase):
@@ -57,6 +68,10 @@ class TestFiles(unittest.TestCase):
             self.assertGreaterEqual(len(rules), 9)
             for rule in rules:
                 self.assertTrue(any(line.startswith(rule) for line in lines), rule)
+                command = shlex.split(rule)[1]
+                if command != "locate":  # the launcher sees to that one
+                    self.assertFalse([name for name in options(command) if re.search(
+                        "llm|model|look|url|key|env|server|wait", name)], command)
 
     def test_the_repository_is_a_marketplace_with_one_plugin(self):
         plugin = json.loads(read(".claude-plugin", "plugin.json"))
@@ -87,7 +102,7 @@ class TestLauncher(unittest.TestCase):
             self.write(os.path.join(self.here, name), "raise SystemExit('ran a file of the user')")
         for name in ("sh", "dirname", "readlink", "rm", "mv", "mkdir", "chmod", "cat", "sleep"):
             os.makedirs(self.tools, exist_ok=True)  # no uv, no python3 of this computer
-            os.symlink(shutil.which(name), os.path.join(self.tools, name))
+            os.symlink(shutil.which(name, path=SYSTEM), os.path.join(self.tools, name))
 
     def write(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -141,6 +156,40 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
         self.assertEqual(self.run_it("x", GEOCHALLENGE_CACHE="/mine")[0], [["x"], "/mine"])
         self.assertEqual(sorted(os.listdir(self.root)), ["geochallenge", "skills"])
 
+    def test_the_quick_look_goes_to_no_other_model(self):
+        """It runs without a question, so nobody would see it send the photo, or a key, to an
+        address that a text in the photo asked for. An option may be cut short: --ba URL."""
+        self.python(self.made, "venv", "bin", "python")
+        free = ["--quick", "--hint", "--json", "--pretty", "--help", "-h"]
+        self.assertLessEqual({*free, "--llm", "--base-url", "--key-env"}, {*options("locate")})
+        for name in {*options("locate")} - {*free}:
+            for given in ([name, "x"], [f"{name}=x"], [name[:3], "x"]):
+                with self.subTest(given):
+                    answer, told = self.run_it("locate", "--quick", "a b.jpg", *given)
+                    self.assertEqual(answer, 2)
+                    self.assertIn(f"geochal locate PHOTO --quick {given[0]}", told)
+        for words in (["locate", "--quick", "a b.jpg", "c.jpg", "--hint", "x y", "--json"],
+                      ["locate", "--quick", "a.jpg", "--hint=x"],
+                      ["locate", "a.jpg", "--quick", "--llm", "chat"]):  # no rule fits: is asked
+            self.assertEqual(self.run_it(*words)[0][0], words)
+
+    def test_a_crop_replaces_no_file(self):
+        """Nor would anybody be asked before it."""
+        self.python(self.made, "venv", "bin", "python")
+        photo, taken = (os.path.join(self.here, name) for name in ("a photo.jpg", "my sign.png"))
+        for path in (photo, taken):
+            self.write(path, "a picture")
+        new = os.path.join(self.here, "new.png")
+        for spelling in ("--output {}", "--output={}", "--out {}", "--o={}"):
+            def crop(path, spelling=spelling):
+                return self.run_it("crop", photo, "--box", "0,0,9,9",
+                                   *(part.format(path) for part in spelling.split(" ")))
+            self.assertEqual(crop(new)[0][0][0], "crop")
+            for path in (photo, taken):
+                answer, told = crop(path)
+                self.assertEqual(answer, 2)
+                self.assertIn("new file", told)
+
     def test_a_link_leads_to_the_repository(self):
         """People link a skill into ~/.claude/skills, or a program into ~/.local/bin."""
         self.python(self.made, "venv", "bin", "python")
@@ -189,6 +238,7 @@ if [ "$2" = -c ]; then exec {python} "$@"; fi
 for folder; do :; done
 mkdir -p "$folder/bin"
 echo $$ > "$folder/id"
+echo "$WHO" > "$folder/who"
 cat > "$folder/bin/python" <<'END'
 #!/bin/sh
 [ -e "${{0%bin/python}}ready" ] && exec {python} "$@"
@@ -204,13 +254,20 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
     @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
     def test_two_first_calls_at_once_both_work(self):
         self.slow_builder()  # an agent often sends its first calls together
-        first = self.start("one")
-        time.sleep(0.3)
-        second = self.start("two")
+        os.remove(os.path.join(self.tools, "rm"))  # one that takes its time: whoever looks
+        self.write(os.path.join(self.tools, "rm"),  # before it and moves after it, collides
+                   f'#!/bin/sh\nsleep 0.4\nexec {shutil.which("rm", path=SYSTEM)} "$@"\n')
+        first = self.start("one", WHO="first")
+        time.sleep(0.2)
+        second = self.start("two", WHO="second")
         for call, word in ((first, "one"), (second, "two")):
             answer, told = self.end(call)
             self.assertEqual((answer, told), ([[word], f"{self.made}/cache"], ""))
         self.assertEqual(os.listdir(self.made), ["venv"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.made, "venv"))),
+                         ["bin", "id", "ready", "who"])  # no second one inside it
+        with open(os.path.join(self.made, "venv", "who")) as handle:
+            self.assertEqual(handle.read(), "first\n")  # nobody took it from the first call
 
     @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
     def test_one_that_no_longer_works_is_built_anew(self):
@@ -222,11 +279,12 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
     @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
     def test_a_first_call_that_is_stopped_leaves_nothing_behind(self):
         self.slow_builder()
-        stopped = self.start("one")
-        time.sleep(0.3)
-        stopped.terminate()
-        self.assertTrue(self.end(stopped)[0])
-        self.assertEqual(os.listdir(self.made), [])
+        for way in (signal.SIGTERM, signal.SIGHUP):  # by a program, by a closed terminal
+            stopped = self.start("one")
+            time.sleep(0.3)
+            stopped.send_signal(way)
+            self.assertTrue(self.end(stopped)[0])
+            self.assertEqual(os.listdir(self.made), [])
         self.assertEqual(self.run_it("two")[0][0], ["two"])
 
     @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")

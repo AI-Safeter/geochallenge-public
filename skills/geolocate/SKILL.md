@@ -48,16 +48,19 @@ position into the photo, that is the answer.
 "${CLAUDE_SKILL_DIR}/geochal" locate --quick photo.jpg --hint "Balkans, summer 2019"   # what the person knows
 ```
 
+This form takes no other option. Another model or a folder for the results goes behind the photo
+(`locate photo.jpg --quick --llm chat ...`, see the README), and the person is asked about it.
+
 ## 2. Test it
 
 Look at the photo yourself and look up what you can read or recognise. One fact that does not fit
 the answer is worth more than three that do.
 
 ```bash
-"${CLAUDE_SKILL_DIR}/geochal" crop photo.jpg --box 780,430,1140,590 --output sign.png   # enlarge a part (left,top,right,bottom), open it
+"${CLAUDE_SKILL_DIR}/geochal" crop photo.jpg --box 780,430,1140,590 --output sign.png   # enlarge a part (left,top,right,bottom) into a new file, open it
 "${CLAUDE_SKILL_DIR}/geochal" geocode-name "Dam, Amsterdam"   # a name on a sign, a street with its town
 "${CLAUDE_SKILL_DIR}/geochal" clues-to-countries --fact phone=+62 --fact street_word=jalan   # --help names the other kinds
-"${CLAUDE_SKILL_DIR}/geochal" plate "ABC1D23"   # South American formats only
+"${CLAUDE_SKILL_DIR}/geochal" plate "ABC1D23"   # South America in detail, 43 countries roughly
 "${CLAUDE_SKILL_DIR}/geochal" osm --lat 52.3731 --lon 4.8926 --radius 300 --tag amenity=cafe
 "${CLAUDE_SKILL_DIR}/geochal" pano --lat 52.3731 --lon 4.8926 --radius 200   # is there Street View?
 "${CLAUDE_SKILL_DIR}/geochal" streetview --lat 52.3731 --lon 4.8926 --out views   # its pictures: open them and compare
@@ -73,8 +76,9 @@ upload it, without its metadata, to Yandex's image search and, if that was set u
 "${CLAUDE_SKILL_DIR}/geochal" locate photo.jpg
 ```
 
-It needs the full installation (6 to 18 GB: ask before you install it). Never install it in a
-plugin's folder, which the next update replaces, but in a clone:
+It needs an NVIDIA GPU (without one the Street View is not searched) and the full installation (6
+to 18 GB: ask before you install it). Never install it in a plugin's folder, which the next update
+replaces, but in a clone:
 
 ```bash
 git clone https://github.com/AI-Safeter/geochallenge-public && cd geochallenge-public
