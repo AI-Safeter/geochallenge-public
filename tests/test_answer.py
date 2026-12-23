@@ -65,7 +65,8 @@ class TestPage(unittest.TestCase):
     def test_a_lead_shows_the_place_its_doubt_and_the_other_places(self):
         page = Read(answer.page(LEAD))
         for told in ("Fortville, Germany", "48.100000, 11.600000", "125 km", "Glenmoor, Austria",
-                     "20%", "yellow road signs", "What the model sees in the photo"):
+                     "20%", "yellow road signs", "What the model sees in the photo",
+                     "8 times in 10"):
             self.assertIn(told, page.text)
         self.assertNotIn("an independent check", page.text)  # said once: nothing confirmed it
         self.assertRegex(page.text, "[Nn]othing has confirmed")
@@ -84,12 +85,21 @@ class TestPage(unittest.TestCase):
         page = Read(answer.page(LEAD))
         self.assertNotIn("script", page.tags)
         self.assertIn("<script>alert(1)</script> on a wall & a \"quote\"", page.text)
+        nasty, final = '"><b>x</b>', confirmed()
+        final.update(verdict="LEAD", missing=nasty, no_look=nasty)
+        final["location"]["name"] = final["evidence"][0]["detail"] = nasty
+        final["estimate"].update(clues=[nasty], places=[
+            {**final["estimate"]["places"][0], "place": nasty}])
+        page = Read(answer.page(final))
+        self.assertNotIn("b", page.tags)
+        # tab, heading, why, what is missing, what went wrong, place, clue
+        self.assertEqual(page.text.count(nasty), 7)
 
     def test_a_confirmed_place_names_its_record(self):
         page = Read(answer.page(confirmed()))
         self.assertIn("Solve FOUND at 48.2,11.7", page.text)
         self.assertIn("50 m", page.text)
-        self.assertNotRegex(page.text, "[Nn]othing has confirmed")
+        self.assertNotRegex(page.text, "[Nn]othing has confirmed|times in 10")
 
     def test_without_a_place_there_is_no_map(self):
         for final in ({"verdict": "NONE", "out": "/runs/one", "thought": "no model named a place"},
@@ -108,10 +118,38 @@ class TestPage(unittest.TestCase):
     def test_the_photos_are_shown_from_the_run_folder(self):
         with tempfile.TemporaryDirectory() as out:
             os.makedirs(os.path.join(out, "photos"))
-            for name in ("brain_view.jpg", "photos/2.jpg", "photos/panorama1.png"):
+            for name in ("brain_view.jpg", "photos/2.jpg", "photos/8.jpg", "photos/panorama1.png"):
                 open(os.path.join(out, name), "w").close()
             sources = re.findall('<img[^>]* src="([^"]+)"', answer.page({**LEAD, "out": out}))
-        self.assertEqual(sources, ["brain_view.jpg", "photos/2.jpg"])
+        self.assertEqual(sources, ["brain_view.jpg", "photos/2.jpg", "photos/8.jpg"])
+
+
+class TestText(unittest.TestCase):
+    def lines(self, final):
+        return answer.as_text(answer.summary(final)).splitlines()
+
+    def test_a_look(self):
+        self.assertEqual(self.lines(LEAD), [
+            "LEAD: Fortville, Germany 48.100000,11.600000 +/- 125 km",
+            "map: https://www.google.com/maps?q=48.100000,11.600000",
+            "basis: what the model sees in the photo; no tool confirmed it",
+            "places it could be: Fortville, Germany 70%; Glenmoor, Austria 20%",
+            "- yellow road signs", "- <script>alert(1)</script> on a wall & a \"quote\"",
+            "run folder: /runs/one"])
+
+    def test_a_place_of_a_tool_and_what_went_wrong(self):
+        self.assertEqual(self.lines({**confirmed(), "verdict": "LEAD", "missing": "a rival",
+                                     "no_look": "no model", "invalid": "out of quota"}), [
+            "LEAD: Fortville station 48.200000,11.700000 +/- 0.05 km",
+            "map: https://www.google.com/maps?q=48.200000,11.700000",
+            "basis: solve FOUND at 48.2,11.7", "still missing: a rival",
+            "stopped early: out of quota", "no first look: no model", "run folder: /runs/one"])
+
+    def test_the_record_that_confirms_is_named(self):
+        final = confirmed()
+        final["evidence"].insert(0, {"kind": "ris_match_lead", "lat": 48.2, "lon": 11.7,
+                                     "detail": "a weaker record of the same point"})
+        self.assertIn("basis: solve FOUND at 48.2,11.7", self.lines(final))
 
 
 class TestKml(unittest.TestCase):

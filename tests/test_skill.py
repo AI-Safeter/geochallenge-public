@@ -157,7 +157,9 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
                    '[ "$2" = -c ] && exit 0\necho no ensurepip >&2; exit 1\n')
         answer, told = self.run_it("ping")
         self.assertIn("no ensurepip", told)
-        self.write(os.path.join(self.tools, "python3"), "#!/bin/sh\nexit 1\n")  # an old one
+        self.write(os.path.join(self.tools, "python3"),  # an old one
+                   f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -c "import sys; '
+                   'sys.version_info = (3, 9); exec(sys.argv[1])" "$3"\n')
         old, why = self.run_it("ping")
         self.assertIn("Python 3.10", why)
         self.assertTrue(answer and old)  # exit codes

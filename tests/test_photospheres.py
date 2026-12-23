@@ -412,6 +412,7 @@ class TestPanoramaPhoto(unittest.TestCase):
         self.assertIsNone(self.told([10, 200, 60, 40]))  # as wide, but its edges do not meet
         self.assertIsNone(self.told([10, 200, 60, 10], size=(2048, 1536)))  # another shape
         self.assertIsNone(self.told([90, 90]))  # one flat colour: nothing to tell
+        self.assertIsNone(self.told([10, 200, 60, 10], size=(1024, 512)))  # views of 256 pixels
 
 
 if __name__ == "__main__":

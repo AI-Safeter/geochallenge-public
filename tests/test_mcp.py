@@ -121,6 +121,7 @@ class TestProtocol(ServerTest):
                            ('{"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": [1]}',
                             -32602),
                            ('{"jsonrpc": "2.0", "id": 5, "method": "resources/list"}', -32601),
+                           ('{"jsonrpc": "2.0", "id": null, "method": "ping"}', -32600),
                            ('{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": '
                             '{"name": "rm", "arguments": {}}}', -32602)):
             self.client.send(line)
@@ -172,7 +173,7 @@ class TestRun(ServerTest):
     def test_help_lists_the_commands_and_the_options_of_one(self):
         listed = self.client.call("run", command="help")
         self.assertFalse(listed["isError"])
-        for told in ("geocode-name", "solve PHOTO --bbox", self.folder):
+        for told in ("geocode-name", "solve PHOTO --bbox", self.folder, "an --out of its own"):
             self.assertIn(told, listed["content"][0]["text"])
         one = self.client.call("run", command="osm --help")
         self.assertFalse(one["isError"])
@@ -223,8 +224,8 @@ class TestLocate(ServerTest):
     def test_photos_are_files_named_by_their_whole_path(self):
         photo = self.file()
         with mock.patch.object(mcp.subprocess, "Popen", side_effect=AssertionError("started")):
-            for photos in (None, [], photo, [7], ["photo.jpg"], [photo, "/nowhere/x.jpg"],
-                           [self.folder], ["--llm=command:ls"]):
+            for photos in (None, [], photo, [7], [os.path.relpath(photo)], [self.folder],
+                           [photo, "/nowhere/x.jpg"], ["--llm=command:ls"]):
                 result = self.client.call("locate", photos=photos)
                 self.assertTrue(result["isError"], photos)
             self.assertIn("/nowhere/x.jpg", self.client.call(

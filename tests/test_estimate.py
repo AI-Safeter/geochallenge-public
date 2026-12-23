@@ -792,7 +792,8 @@ class TestLocateCommand(RunCase):
     def test_its_help_says_what_it_is_not_for(self):
         with contextlib.redirect_stdout(io.StringIO()) as shown, self.assertRaises(SystemExit):
             cli.main(["locate", "--help"])
-        self.assertIn("still open", shown.getvalue())
+        self.assertIn("Not for a GeoGuessr round that is still open",
+                      " ".join(shown.getvalue().split()))
 
     def test_quick_asks_sonnet_once_and_prints_the_place(self):
         status, models, text = self.locate("--quick")
