@@ -30,8 +30,9 @@ body { margin: 0; background: var(--paper); color: var(--ink);
   font: 1.0625rem/1.5 Seravek, "Gill Sans Nova", Ubuntu, Calibri, "DejaVu Sans", sans-serif; }
 .sheet { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
   background: var(--ground); border-bottom: 1px solid var(--line); }
-.photos { display: flex; align-items: center; overflow-x: auto; gap: 4px; }
-.photos img { display: block; max-width: 100%; max-height: 32rem; margin: auto; flex: none; }
+.photos { display: grid; align-items: center; gap: 4px;
+  grid-template-columns: repeat(auto-fit, minmax(min(50% - 2px, 14rem), 1fr)); }
+.photos img { display: block; max-width: 100%; max-height: 32rem; margin: auto; }
 iframe { display: block; width: 100%; height: 100%; min-height: 22rem; border: 0; }
 main { max-width: 68rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
 header { display: flex; gap: 1.25rem; align-items: flex-start; }
@@ -69,6 +70,7 @@ def summary(final):
     from .agent.estimate import place_name
     from .agent.loop import _confirmations, _sure
     from .bench.run import llm_failure
+    from .util import haversine_km
     place, estimate = final.get("location") or {}, final.get("estimate") or {}
     verdict, missing = final["verdict"], final.get("missing") or ""
     if isinstance(missing, list):  # the model's own words, in whatever shape it gave them
@@ -88,11 +90,19 @@ def summary(final):
                  "a point that a tool gave; nothing confirmed it")
         seen = seen and not record
     lost, failure, problems = final.get("no_look"), llm_failure(final), []
+    if placed and estimate and any(item.get("kind") == "photo_gps" and _same_point(item, place)
+                                   for item in final.get("evidence") or []):
+        away = haversine_km(place["lat"], place["lon"], estimate["lat"], estimate["lon"])
+        if away > estimate["uncertainty_km"]:
+            problems.append(f"the look at the photo says otherwise: {estimate['name']} +/- "
+                            f"{estimate['uncertainty_km']:g} km, {away:,.0f} km from there")
+    if verdict == "LEAD" and final.get("no_search"):
+        problems.append(final["no_search"])
     if verdict != "NONE" and failure and failure != lost:
         problems.append(f"stopped early: {final.get('thought') or final['invalid']}")
     if verdict != "NONE" and lost:
         problems.append(f"no first look: {lost}")
-    return {"verdict": verdict, "name": place.get("name") or "unnamed place",
+    return {"verdict": verdict, "name": str(place.get("name") or "unnamed place"),
             "lat": place["lat"] if placed else None, "lon": place["lon"] if placed else None,
             "radius_km": place.get("uncertainty_km") if placed else None,
             "basis": basis, "seen": seen,
@@ -141,15 +151,15 @@ def _links(point):
                              f"#map=14/{lat}/{lon}"}
 
 
-def page(final):
+def page(final, photos=1):
     """The answer as one HTML page without scripts; the map in it is loaded from
-    openstreetmap.org when the page is opened."""
+    openstreetmap.org when the page is opened. ``photos``: how many were looked at."""
     told, text = summary(final), html.escape
     verdict, radius = told["verdict"], told["radius_km"]
-    shots = ["brain_view.jpg", *(f"photos/{number}.jpg" for number in range(2, 9))]
+    shots = ["brain_view.jpg", *(f"photos/{number}.jpg" for number in range(2, photos + 1))]
     shots = [name for name in shots if os.path.exists(os.path.join(told["out"], name))]
-    photos = "".join(f'<img alt="photo {number}" src="{name}">'
-                     for number, name in enumerate(shots, 1))
+    shown = "".join(f'<img alt="photo {number}" src="{name}">'
+                    for number, name in enumerate(shots, 1))
     state = {"CONFIRMED": "Confirmed", "LEAD": "Lead: the best place known, and nothing has "
              "confirmed it", "NONE": "No place found"}[verdict]
     if radius:
@@ -187,7 +197,7 @@ def page(final):
     return (f'<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f"<title>{name}</title><style>{STYLE}</style></head>\n<body>"
-            f'<div class="sheet"><div class="photos">{photos}</div>{frame}</div>\n<main><header>'
+            f'<div class="sheet"><div class="photos">{shown}</div>{frame}</div>\n<main><header>'
             f'<svg viewBox="0 0 48 48" aria-hidden="true" style="color:var(--{verdict})">'
             f"{SYMBOLS[verdict]}</svg><div><h1>{name}</h1>{''.join(head)}</div></header>\n"
             f"{links}\n<div class=\"notes\">{''.join(notes)}</div></main></body></html>\n")
@@ -201,8 +211,8 @@ def kml(final):
 
     def add(parent, tag, text=None):
         node = ElementTree.SubElement(parent, tag)
-        if text is not None:  # XML has no place for control characters
-            node.text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(text))
+        if text is not None:  # XML has no place for these characters
+            node.text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", str(text))
         return node
 
     def mark(name, lat, lon, description):
@@ -229,9 +239,9 @@ def kml(final):
     return ElementTree.tostring(root, encoding="unicode", xml_declaration=True)
 
 
-def write(final):
+def write(final, photos=1):
     """Write both files into the run folder; the path of the page."""
-    for name, made in ((KML_FILE, kml), (PAGE_FILE, page)):
+    for name, made in ((KML_FILE, kml(final)), (PAGE_FILE, page(final, photos))):
         with open(os.path.join(final["out"], name), "w", encoding="utf-8") as handle:
-            handle.write(made(final))
+            handle.write(made)
     return os.path.join(final["out"], PAGE_FILE)

@@ -2,7 +2,7 @@
 
 | command | purpose |
 |---|---|
-| `locate PHOTO [PHOTO ...] [--quick] [--hint TEXT] [--out DIR]` | where was this photo taken? A model looks, then the agent and its tools refine; `--quick` stops after the look. Up to 8 photos of one place are looked at together (a 360 degree panorama as four views), the tools work on the first. `--hint`: what you know already. Writes `answer.html` (a page with a map), `answer.kml` and `final.json` into DIR |
+| `locate PHOTO [PHOTO ...] [--quick] [--hint TEXT] [--out DIR]` | where was this photo taken? A model looks, then the agent and its tools refine; `--quick` stops after the look. Up to 8 photos of one place are looked at together (a 360 degree panorama as four views), the tools work on the one that holds a GPS position, else on the first. `--hint`: what you know already. Writes `answer.html` (a page with a map), `answer.kml` and `final.json` into DIR |
 | `mcp [-- OPTIONS]` | the tools for programs that speak the Model Context Protocol, over stdin and stdout: `locate` and `run` (any other command); OPTIONS hold for every `locate` ([set-up](../README.md#use-it-from-an-agent-or-another-program)) |
 | `exif IMAGE` | EXIF / GPS / FOV metadata |
 | `ocr IMAGE` | text, script, language and plate boxes (RapidOCR) |

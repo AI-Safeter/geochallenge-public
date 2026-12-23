@@ -59,7 +59,8 @@ The answer is a **LEAD**, the best place known, with a radius that says how sure
 
 - **Photos** as your phone or camera wrote them: JPEG, PNG, WebP or HEIC (iPhones).
 - **Several photos** of one place (other directions, the signs nearby; at most 8) go to the model
-  together, a 360 degree panorama as four views. The tools of a full run work on the first.
+  together, a 360 degree panorama as four views. The tools of a full run work on one of them: the
+  one that holds a GPS position, else the first.
 - **`--hint TEXT`** is told to the model with the photos: a country, a year, whose trip it was.
 
 **What leaves your computer.** The photo's pixels and the hint go to the model's provider

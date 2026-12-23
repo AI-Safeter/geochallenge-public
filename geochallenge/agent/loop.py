@@ -2237,10 +2237,15 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
 
     # the Street View around a look that knows the area, unless the photo's place is known.
     # Not without a GPU: a solve then takes hours
-    look = state.get("estimate")
-    if (look and look["uncertainty_km"] <= first.SEARCH_RADIUS_KM and max_steps > 0
-            and final is None and gpu.maybe_present() and not time_refusal("solve", time_left())
-            and not _has_gps(state["evidence"]) and best_record()["verdict"] != "CONFIRMED"):
+    look, no_search = state.get("estimate"), None
+    sure = (look and look["uncertainty_km"] <= first.SEARCH_RADIUS_KM and max_steps > 0
+            and final is None and not _has_gps(state["evidence"])
+            and best_record()["verdict"] != "CONFIRMED")
+    if sure and not gpu.maybe_present():
+        no_search = "the Street View around the look was not searched: that needs an NVIDIA GPU"
+        if log:
+            log(f"[first look] {no_search}")
+    elif sure and not time_refusal("solve", time_left()):
         run_command(f"solve IMAGE --near={look['lat']:.5f},{look['lon']:.5f} --out OUT/near",
                     step, phase="derived")
         if best_record()["verdict"] == "CONFIRMED":  # nothing is left to ask the brain
@@ -2460,6 +2465,8 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     final["estimate"] = state.get("estimate")
     if no_look:
         final["no_look"] = no_look
+    if no_search:
+        final["no_search"] = no_search
     final["inventory"] = state.get("inventory")
     costs = [getattr(model, "cost_usd", None) for model in (llm, looker)]
     cost = sum(cost for cost in costs if isinstance(cost, (int, float)))

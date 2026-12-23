@@ -120,8 +120,11 @@ class TestPage(unittest.TestCase):
             os.makedirs(os.path.join(out, "photos"))
             for name in ("brain_view.jpg", "photos/2.jpg", "photos/8.jpg", "photos/panorama1.png"):
                 open(os.path.join(out, name), "w").close()
-            sources = re.findall('<img[^>]* src="([^"]+)"', answer.page({**LEAD, "out": out}))
-        self.assertEqual(sources, ["brain_view.jpg", "photos/2.jpg", "photos/8.jpg"])
+            for number, shown in ((8, ["brain_view.jpg", "photos/2.jpg", "photos/8.jpg"]),
+                                  (2, ["brain_view.jpg", "photos/2.jpg"]),
+                                  (1, ["brain_view.jpg"])):  # an earlier run used the folder too
+                page = answer.page({**LEAD, "out": out}, number)
+                self.assertEqual(re.findall('<img[^>]* src="([^"]+)"', page), shown)
 
 
 class TestText(unittest.TestCase):
@@ -145,6 +148,21 @@ class TestText(unittest.TestCase):
             "basis: solve FOUND at 48.2,11.7", "still missing: a rival",
             "stopped early: out of quota", "no first look: no model", "run folder: /runs/one"])
 
+    def test_a_position_in_the_photo_that_the_look_contradicts(self):
+        final = copy.deepcopy(LEAD)
+        for lat, told in ((48.9, []), (52.5, ["the look at the photo says otherwise: Fortville, "
+                                              "Germany +/- 125 km, 489 km from there"])):
+            final["location"] = {"name": None, "lat": lat, "lon": 11.6, "uncertainty_km": 0.1}
+            final["evidence"] = [{"kind": "photo_gps", "lat": lat, "lon": 11.6, "detail": "exif"}]
+            self.assertEqual([line for line in self.lines(final) if "otherwise" in line], told)
+            final["evidence"][0]["kind"] = "verify_lead"  # a tool's own find needs no such doubt
+            self.assertNotIn("otherwise", "".join(self.lines(final)))
+
+    def test_a_search_that_was_left_out_is_told_with_a_lead(self):
+        left_out = "the Street View around it was not searched: no GPU"
+        self.assertIn(left_out, self.lines({**LEAD, "no_search": left_out}))
+        self.assertNotIn(left_out, self.lines({**confirmed(), "no_search": left_out}))
+
     def test_the_record_that_confirms_is_named(self):
         final = confirmed()
         final["evidence"].insert(0, {"kind": "ris_match_lead", "lat": 48.2, "lon": 11.7,
@@ -167,7 +185,7 @@ class TestKml(unittest.TestCase):
 
     def test_marks_that_xml_forbids(self):
         final = copy.deepcopy(LEAD)
-        final["location"]["name"] = "Fort\x00ville <&> \x1b town"
+        final["location"]["name"] = "Fort\x00ville\ufffe <&> \x1b\uffff town"
         self.assertIn("Fortville <&>", ElementTree.fromstring(answer.kml(final)).findtext(
             f".//{KML}name"))
 
@@ -199,14 +217,21 @@ class TestLocateWritesThem(unittest.TestCase):
             photo = os.path.join(folder, "q.jpg")
             from PIL import Image
             Image.new("RGB", (64, 48)).save(photo)
-            final = {**LEAD, "out": os.path.join(folder, "gone")}
-            printed = io.StringIO()
-            with mock.patch.object(cli, "cmd_agent", return_value=(final, None)), \
-                    mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": folder}), \
-                    contextlib.redirect_stdout(printed):
-                self.assertEqual(cli.main(["locate", photo, "--quick"]), 0)
-            self.assertIn("LEAD: Fortville, Germany", printed.getvalue())
-            self.assertIn("no answer page: ", printed.getvalue())
+            for out, page in (("gone", answer.page), (".", mock.Mock(side_effect=TypeError("x")))):
+                final = {**LEAD, "out": os.path.join(folder, out)}
+                printed = io.StringIO()
+                with mock.patch.object(cli, "cmd_agent", return_value=(final, None)), \
+                        mock.patch.object(answer, "page", page), \
+                        mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": folder}), \
+                        contextlib.redirect_stdout(printed):
+                    self.assertEqual(cli.main(["locate", photo, "--quick"]), 0)
+                self.assertIn("LEAD: Fortville, Germany", printed.getvalue())
+                self.assertIn("no answer page: ", printed.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(folder, "answer.html")))  # no empty page
+
+    def test_a_name_in_whatever_shape_the_model_gave_it(self):
+        final = {"verdict": "LEAD", "out": "/runs/one", "location": {"name": ["Linz", "Austria"]}}
+        self.assertIn("['Linz', 'Austria']", Read(answer.page(final)).text)
 
 
 if __name__ == "__main__":

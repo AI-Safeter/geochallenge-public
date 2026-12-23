@@ -125,19 +125,21 @@ class BrainViews:
 
     def __init__(self, image, out, others=()):
         self.image, self.out, self.others = image, out, list(others)
-        try:
-            self.view = clean_copy(image, os.path.join(out, VIEW_NAME))
-        except Exception as exc:  # before any tool or brain call: no half-seeing run
-            hint = ("pip install Pillow" if isinstance(exc, ImportError) else
-                    "only `agent --text-only` runs without")
-            raise RuntimeError(f"cannot show the photo to the brain ({type(exc).__name__}: "
-                               f"{exc}); {hint}") from exc
         self.pending = []
-        for number, path in enumerate(self.others, 2):
-            name = f"{PHOTOS_DIR}/{number}.jpg"
-            self.pending.append({**clean_copy(path, os.path.join(out, name)),
-                                 "source": f"OUT/{name}",
-                                 "why": "another photo of the same place:"})
+        for number, path in enumerate([image, *self.others], 1):
+            name = f"{PHOTOS_DIR}/{number}.jpg" if number > 1 else VIEW_NAME
+            try:
+                copy = clean_copy(path, os.path.join(out, name))
+            except Exception as exc:  # before any tool or brain call: no half-seeing run
+                hint = ("pip install Pillow" if isinstance(exc, ImportError) else
+                        "only `agent --text-only` runs without")
+                raise RuntimeError(f"cannot show {path} to the brain ({type(exc).__name__}: "
+                                   f"{exc}); {hint}") from exc
+            if number == 1:
+                self.view = copy
+            else:
+                self.pending.append({**copy, "source": f"OUT/{name}",
+                                     "why": "another photo of the same place:"})
         self.count = 0
         self.refused = set()  # real paths of crops made from files that may not be shown
 

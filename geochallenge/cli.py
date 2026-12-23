@@ -1028,6 +1028,21 @@ def cmd_agent(args):
     return final, None
 
 
+def _position_first(photos):
+    """The photos, one that holds its own GPS position first: the tools read the first only."""
+    from .agent.loop import evidence_from
+    from .clues.exif import read
+    from .util import haversine_km
+    spots = [[(spot["lat"], spot["lon"]) for spot in evidence_from("exif PHOTO", read(photo))]
+             for photo in photos]
+    known = sum(spots, [])
+    apart = max((haversine_km(*known[0], *other) for other in known), default=0)
+    if apart > 1:
+        raise ValueError(f"by the GPS positions in them these photos were taken {apart:,.0f} km "
+                         "apart: `locate` takes photos of one place")
+    return [photo for _spot, photo in sorted(zip(spots, photos), key=lambda pair: not pair[0])]
+
+
 def _pictures(photos, out):
     """The pictures to look at: a 360 degree panorama becomes four normal views (under
     OUT/photos), the first of which keeps the position the camera wrote into the panorama."""
@@ -1067,6 +1082,7 @@ def cmd_locate(args):
     import datetime
     from . import answer
     from .util import cache_dir
+    args.photos = _position_first(args.photos)
     if not args.out:  # every run its own folder: an earlier answer is never overwritten
         stem = os.path.splitext(os.path.basename(args.photos[0]))[0]
         now = datetime.datetime.now()
@@ -1076,8 +1092,8 @@ def cmd_locate(args):
         args.max_steps, args.prelude, args.no_inventory = 0, "exif", True
     final, _text = cmd_agent(args)
     try:
-        shown = f"page: {answer.write(final)}"
-    except OSError as exc:  # the answer itself is printed below
+        shown = f"page: {answer.write(final, 1 + len(args.others))}"
+    except Exception as exc:  # whatever is wrong with it, the answer itself is printed below
         shown = f"no answer page: {exc}"
     return final, f"{answer.as_text(answer.summary(final))}\n{shown}"
 
@@ -2040,7 +2056,7 @@ def build_parser():
     p.add_argument("photos", nargs="+", metavar="PHOTO",
                    help="more photos of the same place (other directions, the signs nearby) make "
                         "the look better; a 360 degree panorama is looked at in four views. The "
-                        "tools work on the first")
+                        "tools work on the one that holds a GPS position, else on the first")
     p.add_argument("--quick", action="store_true",
                    help="only the look (seconds): no search, no matching, no GPU")
     p.add_argument("--hint", metavar="TEXT",
@@ -2151,7 +2167,7 @@ def upright_args(args):
 
 # the environment of setup.sh without which a command can do nothing
 ENGINES = {**dict.fromkeys(("match", "vpr", "verify", "scan", "solve", "sites", "corridor"), "venv"),
-           "country": "venv_vlm", "terrain-locate": "venv_geo"}
+           "country": "venv_vlm", "ocr": "venv_ocr", "terrain-locate": "venv_geo"}
 
 
 def _needs_setup(command, option, missing):
@@ -2165,10 +2181,14 @@ def _needs_setup(command, option, missing):
 
 def _check_engine(args):
     """Say at once what this installation lacks, not after the downloads a command begins with."""
+    from importlib.util import find_spec
     from . import util
     name = ENGINES.get(args.command)
     if args.command == "photospheres" and args.image:  # to compare them with the photo
         name = "venv"
+    if (args.command == "match" and find_spec("cv2")  # it falls back to OpenCV's own matcher
+            or args.command == "solve" and args.cities):  # skylines alone
+        return
     if name == "venv" and os.environ.get("GEOCHAL_AUTO_INSTALL") == "1":
         return  # the matcher then builds it on first use
     if name and not os.path.exists(util.venv_bin(name)):
@@ -2184,6 +2204,9 @@ def call(args):
     try:
         obj, text = args.func(args)
     except ModuleNotFoundError as exc:
+        if exc.name and exc.name.split(".")[0] in ("PIL", "numpy", "pi_heif"):
+            raise RuntimeError(f"{args.command} needs `pip install Pillow numpy pi-heif` "
+                               f"({exc})") from exc
         raise _needs_setup(args.command, "", exc) from exc
     services = ", ".join(sorted(set(util.unanswered[before:])))
     if services and isinstance(obj, dict):
@@ -2194,13 +2217,29 @@ def call(args):
     return obj, text
 
 
+def _failed(obj):
+    """Did the command get nowhere? Its answer says so; a script sees the exit code. A verdict
+    other than NONE stands, also beside the error that left it partial."""
+    from .bench.run import llm_failure
+    if not isinstance(obj, dict) or obj.get("verdict") not in (None, "NONE"):
+        return False
+    return bool(obj.get("error") or obj.get("status") == "error" or llm_failure(obj))
+
+
+# arguments that name pictures to read, not files to write
+PICTURES = ("image", "images", "photos", "query", "reference", "refs", "target", "rest")
+
+
 def main(argv=None):
+    import warnings
     from . import util
+    warnings.filterwarnings("ignore", "Image size")  # Pillow's alarm at a picture it reads
     parser = build_parser()
     args = parser.parse_args(argv)
     util.PRETTY = bool(getattr(args, "pretty", False))
     try:
-        for name, value in vars(args).items():  # an iPhone's HEIC pictures
+        for name in PICTURES:  # an iPhone's are HEIC
+            value = getattr(args, name, None)
             if isinstance(value, str):
                 setattr(args, name, util.readable(value))
             elif isinstance(value, list):
@@ -2208,10 +2247,11 @@ def main(argv=None):
                                      for item in value])
         obj, text = call(upright_args(args))
     except Exception as exc:  # cli boundary: report, don't traceback
-        emit({"error": str(exc)}, as_json=True)
+        emit({"error": str(exc).replace(", could be decompression bomb DOS attack.",
+                                        ": save a smaller copy of the picture")}, as_json=True)
         return 1
     emit(obj, text=text, as_json=getattr(args, "json", False))
-    return 0
+    return int(_failed(obj))
 
 
 if __name__ == "__main__":

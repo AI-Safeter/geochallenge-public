@@ -427,8 +427,11 @@ class TestSearchAroundTheLook(RunCase):
         self.agent(Model(self.SURE), brain=(LLMQuotaError("weekly limit"),), inventory=True)
         self.assertEqual(self.solves(), [], "the run ended at the inventory")
         self.gpu.return_value = False  # hours on a processor
-        self.agent(Model(self.SURE))
-        self.assertEqual(self.solves(), [])
+        for reply, told in ((self.SURE, True), (unsure, False)):
+            final = self.agent(Model(reply))
+            self.assertEqual(self.solves(), [])
+            self.assertEqual("NVIDIA GPU" in final.get("no_search", ""), told)
+        self.assertNotIn("no_search", self.agent(Model(self.SURE), max_steps=0))  # quick
 
     def test_a_solve_stops_before_the_runs_clock_does(self):
         # cut by the alarm it would return nothing: a place already on top would be lost
@@ -852,9 +855,10 @@ class TestLocateCommand(RunCase):
         level = [int(100 + 90 * math.sin(2 * math.pi * x / width)) for x in range(width)]
         strip = Image.new("L", (width, 1))
         strip.putdata(level)
+        whole = strip.resize((width, width // 2))
+        whole.paste(strip.resize((width, width // 4)).point(lambda value: value + 60))  # the sky
         path = os.path.join(self.tmp, "panorama.jpg")
-        strip.resize((width, width // 2)).convert("RGB").save(
-            path, **({} if exif is None else {"exif": exif}))
+        whole.convert("RGB").save(path, **({} if exif is None else {"exif": exif}))
         return path
 
     def test_several_photos_and_panoramas_make_one_question(self):
@@ -870,6 +874,47 @@ class TestLocateCommand(RunCase):
         status, sizes, text = self.looked_at(self.panorama(), self.panorama(), self.image)
         self.assertEqual((status, sizes), (1, []))
         self.assertIn("at most 8 pictures", text)
+
+    def at(self, lat, lon, name):
+        tags = Image.Exif()
+        tags.get_ifd(0x8825).update({1: "N", 2: (lat, 0.0, 0.0), 3: "E", 4: (lon, 0.0, 0.0)})
+        path = os.path.join(self.tmp, name)
+        Image.new("RGB", (300, 200)).save(path, exif=tags)
+        return path
+
+    def test_the_position_in_any_of_the_photos_counts(self):
+        there, near = self.at(52, 13, "there.jpg"), self.at(52, 13.005, "near.jpg")
+        for photos, shown in (((self.image, there), [(300, 200), (640, 480)]),
+                              ((self.image, near, there), [(300, 200)] * 2 + [(640, 480)])):
+            status, sizes, text = self.looked_at(*photos)
+            self.assertEqual((status, sizes), (0, shown))
+            self.assertIn("LEAD: unnamed place 52.000000,13.00", text)
+        no_fix = self.at(0, 0, "no fix.jpg")  # what some cameras write without one
+        self.assertIn("LEAD: unnamed place 52.000000,13.00", self.looked_at(no_fix, there)[2])
+        elsewhere = self.at(48, 11, "elsewhere.jpg")
+        status, sizes, text = self.looked_at(self.image, there, elsewhere)
+        self.assertEqual((status, sizes), (1, []))
+        self.assertRegex(text, r"4\d\d km apart.*photos of one place")
+
+    def test_a_photo_that_cannot_be_read_is_named(self):
+        broken = os.path.join(self.tmp, "cut off.jpg")
+        Image.effect_noise((300, 200), 50).save(broken)
+        with open(broken, "r+b") as handle:
+            handle.truncate(os.path.getsize(broken) // 2)
+        for photos in ((broken,), (self.image, broken)):
+            status, sizes, text = self.looked_at(*photos)
+            self.assertEqual((status, sizes), (1, []))
+            self.assertRegex(text, "cut off.jpg .*truncated")
+
+    def test_a_look_that_failed_is_a_failure_to_a_script(self):
+        eyes = Model(LLMError("Not logged in"))
+        with mock.patch("geochallenge.agent.make_llm", return_value=eyes), \
+                mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": self.tmp}), \
+                contextlib.redirect_stdout(io.StringIO()) as printed, \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["locate", self.image, "--quick"]), 1)
+        self.assertIn("Not logged in", printed.getvalue())
+        self.assertEqual(self.locate("--quick", replies=('{"candidates": []}',))[0], 0)  # looked
 
     def test_a_hint_goes_along(self):
         eyes = Model(FORTVILLE_LOOK)
