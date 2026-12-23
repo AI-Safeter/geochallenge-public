@@ -1,0 +1,99 @@
+# Every command
+
+| command | purpose |
+|---|---|
+| `locate PHOTO [PHOTO ...] [--quick] [--hint TEXT] [--out DIR]` | where was this photo taken? A model looks, then the agent and its tools refine; `--quick` stops after the look. Up to 8 photos of one place are looked at together (a 360 degree panorama as four views), the tools work on the first. `--hint`: what you know already. Writes `answer.html` (a page with a map), `answer.kml` and `final.json` into DIR |
+| `mcp [-- OPTIONS]` | the tools for programs that speak the Model Context Protocol, over stdin and stdout: `locate` and `run` (any other command); OPTIONS hold for every `locate` ([set-up](../README.md#use-it-from-an-agent-or-another-program)) |
+| `exif IMAGE` | EXIF / GPS / FOV metadata |
+| `ocr IMAGE` | text, script, language and plate boxes (RapidOCR) |
+| `crop IMAGE --box x0,y0,x1,y1 --scale 4 --output OUT` | zoom into a region |
+| `osm --lat --lon --radius --tag K=V [--named-only]` | OSM features around a point (bearing, distance, endpoint) |
+| `street --lat --lon [--radius]` | open street-level imagery (Panoramax) |
+| `commons --lat --lon [--radius]` | geotagged Commons photos near a point (distance, bearing) |
+| `shadow --date --time --utc-offset --bearing --ratio` | latitude-band estimate from a shadow |
+| `reverse --lat --lon` | reverse geocode a point (Nominatim/OSM) |
+| `wikipedia --lat --lon` | Wikipedia articles near a point (bearing, summary) |
+| `pano --lat --lon [--radius 50]` | the nearest official Street View panorama within the radius (user photospheres are not counted); none is an answer (`found: false`), not an error |
+| `streetview --lat --lon \| --panoid ID --out DIR [--yaw 0,90,180,270]` | save the official panorama's views at a point (or a `scan` `top_pano` / `solve` row) to compare with the photo by eye: a look, never evidence |
+| `look --lat --lon --yaw Y[,Y...] --out PREFIX` | download Street View views at compass headings (nearest panorama of any kind) |
+| `match QUERY IMG...` | scored visual match (MegaLoc VPR + RoMa dense, LoFTR/SIFT fallback) |
+| `vpr QUERY IMAGES...` | rank images by MegaLoc place-recognition similarity |
+| `verify QUERY REF [--ref-lat --ref-lon]` | structure-aware same-place verification (`match`, `vpr` and `verify` also take Wikimedia Commons image URLs) |
+| `render-skyline IMAGE --at LAT,LON --heading H --fov F` | draw the DEM silhouette over a photo |
+| `peaks [IMAGE] --lat LAT --lon LON --heading H --fov F` | named OSM peaks on the horizon |
+| `refsheet IMAGE [REF...] --out SHEET.jpg [--labels "a\|b"] [--from OUT/sites]` | contact sheet image: the query (tile Q) next to up to 8 numbered, labelled, letterboxed references; `--from` takes the top references of a saved `sites`/`corridor` result (site, frac50, vf) or an image folder; prints the label table |
+| `footprints --at LAT,LON [--radius 400] --out MAP.png` (or `--bbox S,W,N,E`) | our own drawing of OSM data from one cached Overpass query, at most 1.5 km a side: buildings shaded by `building:levels` with house numbers and names, roads by class with names, railways, water, parks; north arrow, scale bar, lat/lon ticks, `B1..` markers that match a table of the tallest/notable buildings (house number, street, levels, centroid). No map tiles are fetched |
+| `terrain-locate IMAGE --bbox S,W,N,E` | mountain-skyline locator (Crestline over a FOV ladder, 3-8 min; a box over 1200 km2 is refused) |
+| `scan IMAGE [--cell LAT,LON ...] [--area S,W,N,E] [--out DIR]` | rank candidate 0.12-degree tiles (`--cell`: at most 8 tile centres; `--area`: every tile of a small territory or island group with official coverage, a box of at most 400 tiles; tiles without coverage are skipped with one lookup each, 16 covered tiles are scanned a run and `area.more` lists ready lines for the rest) by the one official Street View frame of each that looks most like the photo, VPR only, no matcher (~10-30 s a tile); names `best_bbox` and each tile's `top_pano`. A ranking of look-alikes, never a confirmation; compare tops within one scan only |
+| `solve IMAGE --bbox S,W,N,E --out DIR` (or `--near LAT,LON`: the tile around a point, searched the more thoroughly the nearer to it) | match the photo against the official Street View of one tile (<= 0.12 deg, 3-18 min): coverage (point by point where the coverage index lists nothing), coarse VPR, a fine VPR round, RoMa dense matching, verdict FOUND / LEAD / NONE with a one-line `reading` of what it rests on. FOUND (the panorama at the place or a neighbour of it) needs a sharp top match (frac50 >= 0.01), a second panorama within 80 m that passes `verify`'s bar (0.003), and a top 10x every row beyond 300 m. A match is only a LEAD while a look-alike spot in the tile went unscored, unless it is so strong (0.05) that the run stops by itself. Time-boxed: a run cut short says `partial`, and its NONE rules nothing out |
+| `coverage --bbox S,W,N,E` | fraction of Street View panos covered by the candidate set |
+| `plate PLATE` / `word-hint TEXT` | small plate-format / vocabulary country tables |
+| `ris IMAGE [--page PAGE] [--match]` | reverse image search: per-row titles/domains, recurring names, geocoded top names; `--match` (minutes of matcher time, so not in the agent prelude; for a landmark the titles name) downloads the top 12 similar-image rows, ranks them with the matcher, runs verify_pair on the best 4 and geocodes the page text and URL slug of same_place rows: a lead, never a confirmation |
+| `lens IMAGE --out DIR [--wait N]` | Google reverse image search: Vision API with `GOOGLE_VISION_API_KEY`; without it, Lens in your own Chrome through undetected-chromedriver (WSL, `setup.sh --lens-uc`; rows plus Google's page text), or with `--wait N` Lens in your Chrome for you to solve a captcha (`setup.sh --lens-chrome`), else status `unavailable` (nothing sent) |
+| `wise IMAGE --out DIR [--top N]` | keyless visual search over ~50 M Wikimedia Commons photos (WISE, Oxford VGG demo on Wikimedia Cloud, index ~2023): similar photos, their categories, geotag clusters within 300 m, place names; unverified hints that `sites` also reads. Manual use only: it is not offered to the agent's brain (its top cluster had a median error of 2563 km on 64 street photos) |
+| `sites IMAGE --out DIR` | RIS place names -> geocode -> Commons photos -> ranked site table (verify_pair); 5-17 min, so run it when a ris/lens page title names a place |
+| `corridor IMAGE --clue "SIGN TEXT" [--kind K=V] [--country CC] --out DIR` | a sign names a place: OSM features of a kind around it (railway stops: those on the OSM lines through the sign towns first, then the rest of the area) -> Commons photos -> MegaLoc rank -> verify_pair (sign towns: GeoNames, OSM towns, one-letter slips, then Photon inside `--country`, flagged `fuzzy`) |
+| `refphotos --lat --lon` | reference photos with camera position (Commons, Camptocamp) |
+| `photospheres [IMAGE] --lat --lon [--radius-m 500]` | Google Maps user photospheres near a point; with IMAGE, 40 of them (nearest first, half kept for those beyond 100 m) ranked against the photo and the best 3 verified (a pass is a lead at that sphere) |
+| `clues-to-countries --fact K=V ...` | facts read in the photo (script, language, phone, domain, plate, street word, ...) -> additive country scores |
+| `clue-search "FEATURE" ["FEATURE" ...]` | one search per visual feature (road lines, bollards, poles, soil) over the GeoGuessr tips; `countries` ranks the countries they name, summed over the features (hints only) |
+| `country-tips CC [CC ...]` | the GeoGuessr tips that single out each candidate country (ISO codes), to check the photo against |
+| `geocode-name "PLACE"` | coordinates for a place name (Nominatim, then Wikidata, then typo-tolerant Photon; a hit with `fuzzy: true` is a differently spelled name, a lead) |
+| `country IMAGE` | StreetCLIP zero-shot country/city estimate (hint only). Each row with a city point says whether official Street View exists within 3 km of it (`street_view`); `covered` lists the next covered countries of its top 30, and `scan` is a ready command over up to four covered city points in rank order. It also turns a photo stored upside down or sideways upright for every later tool |
+| `agent IMAGE --out DIR` | LLM-driven tool-calling loop over the toolkit (trace + verdict) |
+| `session start IMAGE --out OUT` / `run OUT -- TOOL ARGS` / `wait OUT` / `final OUT --claim JSON` | free session mode: an outside agent runs the tools itself, the code judges its final claim (see [Free agent sessions](agent.md#free-agent-sessions)) |
+
+Add `--json` (globally or per command) to force JSON output; JSON is compact by
+default and `--pretty` indents it.
+
+## How a match is judged
+
+`match`, `verify` and the tools built on them use MegaLoc place recognition, RoMa dense
+matching and a calibrated same-place test. `frac50` and `frac90` are the shares of the photo
+matched with a certainty above 0.5 and 0.9; `verify` accepts frac50 >= 0.003 and frac90 > 0
+(0 false accepts on 318 labelled negative pairs, in-sample, 144/160 positives accepted; the
+calibration pairs are not shipped). The frac90 part rejects foliage-only matches, which
+reach frac50 0.01 with no near-certain match.
+
+Two photos of one type of bus, train or plane can match on the vehicle, wherever they were
+taken. A model therefore labels the parts of both pictures, and a match whose surest points
+lie mostly on a vehicle is refused. In a blind test this refused all 53 photo pairs of one
+type at two places that matched (of 319), and none of 78 right pairs (one street spot in
+Street View at two dates). A photo and its own uncropped copy pass (added after that test).
+
+Known limits: the model has no label for trains, so a wrong match on a train can still
+pass; a right match is lost when the vehicle is the place (a museum ship), in 8 of 33
+cropped copies of vehicle photos, and perhaps when one type stands in both photos of a
+station (not tested). If the labels cannot be computed, the match stands. `solve`, `scan`
+and `match` have no such check.
+
+## Design notes
+
+- Every command is non-interactive and returns one JSON document, so agents can
+  chain commands without parsing prose.
+- Images are referenced by path (the matcher commands also take Wikimedia Commons
+  URLs, downloaded once; any other URL is an error); visual inspection is left to
+  whatever viewer the caller has.
+- Photos stored sideways (EXIF Orientation) are turned upright before any model sees
+  them; `exif` reads the original file. A photo whose pixels are stored upside down or
+  sideways (an inverted camera mount) is caught by `country`, which scores its four
+  right-angle turns with StreetCLIP; the turn is recorded by content hash, so `ocr`,
+  `ris`, `sites` and the matcher all read the upright view.
+- A location is CONFIRMED only from a machine-checkable record; the agent cannot
+  promote a guess, and its coordinates come from a tool record. The first look is the one
+  model answer that keeps its own coordinates, always as a LEAD. Rankings
+  (`scan`, `country`) give points a LEAD may copy, and pictures
+  (`streetview`, `refsheet`, `footprints`, `render-skyline`) only propose places;
+  neither ever confirms one.
+- `scan` and `solve` keep to a deadline under the 1200 s tool limit: `scan` lists the
+  tiles it did not reach, `solve` says `partial`, so a busy GPU gives a smaller answer,
+  not a timeout.
+
+## Mapping to the Bellingcat toolbox
+
+| Bellingcat tool | GeoChallenge equivalent |
+|---|---|
+| `osm-search` / Overpass queries | `geochal osm` |
+| `shadow-finder` | `geochal shadow` |
+| Wikimedia / geosearch lookups | `geochal commons` |
+| street-level verification | `geochal street` (Panoramax), `pano` / `streetview` / `scan` / `solve` (Street View), `verify` |

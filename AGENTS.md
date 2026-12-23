@@ -9,6 +9,9 @@ under OUT) attach a closer view to your next step. What you see is a lead,
 never a confirmation; coordinates come only from tool results. With no
 attachment (`--text-only`) every fact comes from a tool output.
 
+Not for a game round that is still open (GeoGuessr forbids outside help in every mode), and not to
+find or follow a private person.
+
 ## House rules
 
 1. Start from the prelude (already run): `exif`, `ocr` (skipped without an
@@ -127,16 +130,16 @@ site margin. A written name is often a destination: it never confirms.
 
 ## First look
 
-In `locate` and `agent --llm claude`, a model says where the photo was taken before any tool
-runs (`OUT/estimate.json`, FIRST LOOK in the prompt). Its best guess is the run's LEAD
-until a tool finds better: a CONFIRMED record or the photo's own GPS always replaces it; a site
-lead within 200 km (or the look's radius if wider) of a likely place of the look; your claim
-only inside the look's radius, at a point a tool gave (not a country city or a scanned tile).
-When that radius is 60 km or less, the run has already solved the tile around the answer if it
-had a GPU and the time (`solve --near`, listed with the runs from your inventory). So use the
-tools to find the exact spot, not to argue about the country: `scan --area` around the answer,
-then one `solve` on the best tile no solve has covered. A free session has no such look: you
-are the one who looks.
+In `locate` and `agent --llm claude`, a model says where the photo (or the several photos of
+one place) was taken before any tool runs (`OUT/estimate.json`, FIRST LOOK in the prompt). Its
+best guess is the run's LEAD until a tool finds better: a CONFIRMED record or the photo's own
+GPS always replaces it; a site lead within 200 km (or the look's radius if wider) of a likely
+place of the look; your claim only inside the look's radius, at a point a tool gave (not a
+country city or a scanned tile). When that radius is 60 km or less, the run has already solved
+the tile around the answer if it had a GPU and the time (`solve --near`, listed with the runs
+from your inventory). So use the tools to find the exact spot, not to argue about the country:
+`scan --area` around the answer, then one `solve` on the best tile no solve has covered. A
+free session has no such look: you are the one who looks.
 
 ## OCR text
 
