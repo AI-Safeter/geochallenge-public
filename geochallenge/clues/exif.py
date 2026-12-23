@@ -5,7 +5,7 @@ import re
 
 from PIL import Image
 
-from ..util import finite_number
+from ..util import exif_of, finite_number
 
 
 def _ref(value):
@@ -70,7 +70,7 @@ def read(path):
     with Image.open(path) as image:
         out["size"] = list(image.size)
         out["format"] = image.format
-        exif = image.getexif()
+        exif = exif_of(image)
         make = exif.get(0x010F)
         model = exif.get(0x0110)
         sub = exif.get_ifd(0x8769)

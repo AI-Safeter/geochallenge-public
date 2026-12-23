@@ -1086,6 +1086,7 @@ def _pictures(photos, out):
     from PIL import Image
     from .agent.vision import PHOTOS_DIR
     from .providers.photospheres import cut_views, panorama_in
+    from .util import exif_of
     pictures = []
     for number, photo in enumerate(photos, 1):
         panorama = panorama_in(photo)
@@ -1100,7 +1101,7 @@ def _pictures(photos, out):
             os.path.join(folder, name + ".png"), {"id": name}, folder, yaws=4, fov=90.0,
             pitches=(0.0,), size=(1120, 840))]
         with Image.open(photo) as whole, Image.open(views[0]) as view:
-            position = dict(whole.getexif().get_ifd(0x8825))  # the GPS block
+            position = dict(exif_of(whole).get_ifd(0x8825))  # the GPS block
             if position:
                 tags = Image.Exif()
                 tags[0x8825] = position

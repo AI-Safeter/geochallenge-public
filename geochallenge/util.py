@@ -482,6 +482,16 @@ def readable(path):
     return copy
 
 
+def exif_of(picture):
+    """The EXIF block of an open picture, an empty one where it cannot be read: Pillow forgives a
+    damaged header in a JPEG only."""
+    try:
+        return picture.getexif()
+    except Exception:
+        picture.info.pop("exif", None)
+        return picture.getexif()  # a picture that is damaged itself says so once more
+
+
 def upright_path(path):
     """Path of the photo as seen upright: EXIF Orientation applied (_exif_upright), then a
     rotation StreetCLIP recorded for these pixels (record_orientation), else ``path``."""

@@ -960,6 +960,18 @@ class TestLocateCommand(RunCase):
         for photos in ((odd,), (self.image, odd)):
             self.assertIn("LEAD: Fortville, Germany", self.looked_at(*photos)[2])
 
+    def test_a_damaged_exif_header_costs_only_itself(self):  # Pillow forgives it in a JPEG only
+        photo, whole = Image.effect_noise((300, 200), 50), Image.open(self.panorama())
+        for picture, name, block, views in ((photo, "odd.png", b"no EXIF block", 1),
+                                            (photo, "odd.webp", b"MM\0*", 1),
+                                            (whole, "odd.png", b"no EXIF block", 4)):
+            odd = os.path.join(self.tmp, name)
+            picture.save(odd, exif=block)
+            self.assertEqual(read_exif(odd)["size"], list(picture.size))
+            status, sizes, text = self.looked_at(odd)
+            self.assertEqual((status, len(sizes)), (0, views), text)
+            self.assertIn("LEAD: Fortville, Germany", text)
+
     def test_a_name_needs_no_table_of_towns(self):  # `pip install .` leaves out data/
         there = self.at(52, 13, "there.jpg")
         with mock.patch("geochallenge.util.geonames_cities", side_effect=FileNotFoundError):

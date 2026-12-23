@@ -8,6 +8,7 @@ sees proposes hypotheses and tool inputs; it never confirms anything.
 """
 import os
 
+from ..util import exif_of
 from ..visual import IMAGE_EXTENSIONS
 
 VIEW_MAX_SIDE = 1600
@@ -46,6 +47,7 @@ def clean_copy(source, target, max_side=VIEW_MAX_SIDE):
     last the upright size of the source (the frame of crop boxes and OCR boxes)."""
     from PIL import Image, ImageOps
     with Image.open(source) as picture:
+        exif_of(picture)  # a damaged block is out of the way of the next line
         upright = ImageOps.exif_transpose(picture)
         source_size = list(upright.size)
         pixels = upright.convert("RGB")

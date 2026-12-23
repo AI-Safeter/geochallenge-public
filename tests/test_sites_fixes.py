@@ -216,7 +216,7 @@ class TestDefaultFolder(unittest.TestCase):
             folders.append(os.path.dirname(out))
             return {"status": "captcha"}
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(sites_mod, "CACHE_ROOT", tmp), \
+                mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": tmp}), \
                 mock.patch("geochallenge.providers.ris_yandex.search", side_effect=search):
             for photo in (b"a tower", b"a road", b"a tower"):
                 path = os.path.join(tmp, "query.jpg")
