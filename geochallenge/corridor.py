@@ -304,18 +304,13 @@ def _match(clue, countries, cities, fuzzy=False):
 
 # ---------------------------------------------------------------- polite cached HTTP
 
-# MediaWiki errors that say "later", not "no": cirrussearch-too-busy-error came back for
-# 8 of ~38 sites in one run (Dec 2026), each one a site nobody could rule out
-TRANSIENT_API_ERRORS = {"cirrussearch-too-busy-error", "maxlag", "ratelimited", "readonly"}
-API_RETRY_DELAYS = (2.0, 5.0, 10.0)
-
-
 def _cached_json(url, params):
     """Commons/Wikidata replies kept on disk; request starts 0.5 s apart per host (three
-    listing threads share the spacing). A busy backend (TRANSIENT_API_ERRORS) is asked
-    again after each of API_RETRY_DELAYS; API error replies are never cached."""
+    listing threads share the spacing). A busy backend (commons.TRANSIENT_API_ERRORS) is asked
+    again after each of commons.API_RETRY_DELAYS; API error replies are never cached."""
     return util.cached_json(url, params, ("corridor", "api"), min_interval=0.5,
-                            retry_errors=TRANSIENT_API_ERRORS, retry_delays=API_RETRY_DELAYS)
+                            retry_errors=commons.TRANSIENT_API_ERRORS,
+                            retry_delays=commons.API_RETRY_DELAYS)
 
 
 def commons_near(lat, lon, radius=300, limit=6):

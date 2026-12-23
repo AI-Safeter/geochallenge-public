@@ -2,13 +2,15 @@
 
 Geosearch, category and title-search file lists (thumb URLs), coordinates and categories
 of file titles in batches, licence/author attribution and the structured-data camera
-pose. Each call goes through ``fetch(url, params) -> reply``: util.polite_json by default
-(per-host request spacing, 429 back-off); corridor passes its disk-cached fetch and tests
-pass stubs. Each caller picks its own prop/iiprop/width: corridor's cache key is the
-request URL, so its parameters and their order must stay as they are.
+pose. Each call goes through ``fetch(url, params) -> reply``: _patient_json by default
+(per-host request spacing, 429 back-off, a busy backend asked again); corridor passes its
+disk-cached fetch and tests pass stubs. Each caller picks its own prop/iiprop/width:
+corridor's cache key is the request URL, so its parameters and their order must stay as they
+are.
 """
 import html
 import re
+import time
 import urllib.parse
 
 from .. import util
@@ -18,6 +20,10 @@ PAGE = "https://commons.wikimedia.org/wiki/"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"  # sister project, same polite layer
 TITLES_PER_CALL = 50         # MediaWiki limit for anonymous clients
 TITLE_CHARS_PER_CALL = 6000  # encoded titles per GET, far under URL length limits
+# MediaWiki errors that say "later", not "no": cirrussearch-too-busy-error came back for
+# 8 of ~38 sites in one run (Dec 2026), each one a site nobody could rule out
+TRANSIENT_API_ERRORS = {"cirrussearch-too-busy-error", "maxlag", "ratelimited", "readonly"}
+API_RETRY_DELAYS = (2.0, 5.0, 10.0)
 _TAG = re.compile(r"<[^>]+>")
 _IMAGE_TITLE = re.compile(r"\.(jpe?g|png|webp)$", re.I)
 
@@ -54,9 +60,18 @@ def _coord(page, meta):
 
 # ---------------------------------------------------------------- requests and replies
 
+def _patient_json(url, params):
+    """util.polite_json; a busy backend is asked again after each of API_RETRY_DELAYS."""
+    for delay in (*API_RETRY_DELAYS, None):
+        data = util.polite_json(url, params)
+        if delay is None or util._api_error_code(data) not in TRANSIENT_API_ERRORS:
+            return data
+        time.sleep(delay)
+
+
 def query(params, fetch=None):
-    """One Commons API GET: ``fetch(API, params)``, util.polite_json by default."""
-    return (fetch or util.polite_json)(API, params)
+    """One Commons API GET: ``fetch(API, params)``, _patient_json by default."""
+    return (fetch or _patient_json)(API, params)
 
 
 def raise_api_error(data):
@@ -75,7 +90,7 @@ def pages(data):
 def geosearch_params(lat, lon, radius, limit, prop, iiprop, width=1280):
     """Parameters of a geosearch for files (namespace 6) with imageinfo at ``width`` px."""
     return {"action": "query", "format": "json", "generator": "geosearch",
-            "ggscoord": f"{lat}|{lon}", "ggsradius": radius, "ggsnamespace": 6,
+            "ggscoord": f"{lat}|{lon}", "ggsradius": int(radius), "ggsnamespace": 6,
             "ggslimit": limit, "prop": prop, "iiprop": iiprop, "iiurlwidth": width}
 
 
@@ -100,6 +115,7 @@ def geosearch(lat, lon, radius=300, limit=30):
     (the `commons` command); near-duplicate photo series collapse to the closest."""
     data = query(geosearch_params(lat, lon, radius, limit, "imageinfo|coordinates",
                                   "url|extmetadata|size"))
+    raise_api_error(data)
     items = []
     for page in pages(data).values():
         info = (page.get("imageinfo") or [{}])[0]

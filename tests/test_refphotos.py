@@ -1,5 +1,11 @@
+import contextlib
+import io
+import json
 import unittest
+from unittest import mock
 
+from geochallenge import cli, util
+from geochallenge.providers import commons, refphotos
 from geochallenge.providers.refphotos import _from_3857, _to_3857
 from geochallenge.util import distance_m
 
@@ -15,6 +21,55 @@ class TestRefGeom(unittest.TestCase):
         back = _from_3857(x, y)
         self.assertAlmostEqual(back[0], lat, delta=1e-6)
         self.assertAlmostEqual(back[1], lon, delta=1e-6)
+
+
+class TestBusyCommons(unittest.TestCase):
+    """"Search is currently too busy" is no answer; it was told as "no photos here"."""
+    BUSY = {"error": {"code": "cirrussearch-too-busy-error", "info": "Search is too busy"}}
+    POSES = {"entities": {}}
+
+    def files(self, name, **more):
+        return {"query": {"pages": {"1": {
+            "title": f"File:{name}.jpg", "coordinates": [{"lat": 48.1, "lon": 11.6}],
+            "imageinfo": [{"thumburl": "https://example.org/a.jpg", "extmetadata": {}}]}}}, **more}
+
+    def ask(self, command, *replies):
+        """(exit status, what is printed, the pauses) with these replies of Commons."""
+        with mock.patch.object(util, "polite_json", side_effect=replies) as self.asked, \
+                mock.patch.object(refphotos, "get_json", return_value={"documents": []}), \
+                mock.patch.object(commons.time, "sleep") as slept, \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            status = cli.main([command, "--lat", "48.1", "--lon", "11.6", "--json"])
+        pauses = [call.args[0] for call in slept.call_args_list if call.args[0] > 1]
+        return status, json.loads(printed.getvalue()), pauses
+
+    def test_it_is_asked_again(self):
+        for command, more in (("commons", []), ("refphotos", [self.POSES])):
+            status, told, pauses = self.ask(command, self.BUSY, self.files("Mill Lane"), *more)
+            self.assertEqual((status, pauses), (0, [commons.API_RETRY_DELAYS[0]]), told)
+            self.assertIn("File:Mill Lane.jpg", json.dumps(told))
+            # Commons refuses "300.0", which refphotos read as "no photos here"
+            self.assertIsInstance(self.asked.call_args_list[0].args[1]["ggsradius"], int)
+
+    def test_that_it_stays_busy_is_told(self):
+        busy = [self.BUSY] * (1 + len(commons.API_RETRY_DELAYS))
+        status, told, _pauses = self.ask("commons", *busy)
+        self.assertEqual(status, 1)
+        self.assertIn("too-busy", told["error"])
+        status, told, _pauses = self.ask("refphotos", *busy)  # the other source may have some
+        self.assertEqual((status, told["count"]), (0, 0))
+        self.assertIn("no answer from Wikimedia Commons", told["warning"])
+
+    def test_a_real_error_is_told_at_once(self):
+        status, told, pauses = self.ask("commons", {"error": {"code": "badvalue"}})
+        self.assertEqual((status, pauses, "badvalue" in told["error"]), (1, [], True))
+
+    def test_what_came_before_is_kept(self):
+        busy = [self.BUSY] * (1 + len(commons.API_RETRY_DELAYS))
+        first = self.files("Mill Lane", **{"continue": {"ggscontinue": "x"}})
+        _status, told, _pauses = self.ask("refphotos", first, self.POSES, *busy)
+        self.assertEqual(told["count"], 1)
+        self.assertIn("no answer from Wikimedia Commons", told["warning"])
 
 
 if __name__ == "__main__":

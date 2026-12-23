@@ -130,7 +130,7 @@ class TestGeocodeFailuresNotCached(unittest.TestCase):
 
     def test_a_lookup_without_an_answer_is_noted_and_not_cached(self):
         # `sites` confirms nothing then, and a command names the service that was silent
-        from geochallenge.providers import photon
+        from geochallenge.providers import commons, photon
         refused, timeout = {"error": {"code": "ratelimited"}}, RuntimeError("timeout")
         for service, lookup, replies in (
                 ("Nominatim", sites_mod.geocode, [refused]),
@@ -143,6 +143,7 @@ class TestGeocodeFailuresNotCached(unittest.TestCase):
                 ("Photon", photon.search, [refused]),
                 ("Photon", photon.search, [timeout])):
             with mock.patch.object(util, "polite_json", side_effect=replies), \
+                    mock.patch.object(commons, "API_RETRY_DELAYS", ()), \
                     mock.patch.object(util, "unanswered", []) as noted:
                 self.assertEqual(lookup("Testfield", cache=self.cache), [])
             self.assertEqual((noted, self.cache.data), ([service], {}))

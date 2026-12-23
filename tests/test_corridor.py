@@ -530,7 +530,7 @@ class TestTransientApiErrors(unittest.TestCase):
         data, sleeps, calls = self._run([busy] * 4)
         self.assertEqual(data["error"]["code"], "cirrussearch-too-busy-error")
         self.assertEqual(calls, 4)
-        self.assertEqual(sleeps, list(cor.API_RETRY_DELAYS))
+        self.assertEqual(sleeps, list(cor.commons.API_RETRY_DELAYS))
 
     def test_a_real_error_is_not_retried(self):
         data, sleeps, calls = self._run([{"error": {"code": "badvalue"}}])

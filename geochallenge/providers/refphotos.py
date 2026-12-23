@@ -5,6 +5,7 @@ import os
 import time
 
 from . import commons
+from .. import util
 from ..util import bearing_deg, distance_m, get_json, http_bytes, with_params, write_upright
 
 C2C_API = "https://api.camptocamp.org/images"
@@ -19,20 +20,16 @@ def commons_near(lat, lon, radius_m=2000, limit=100):
     rows = []
     cont = {}
     while len(rows) < limit:
-        data = {}
-        for attempt in range(5):  # the API reports rate limits as JSON, not exceptions
-            time.sleep(1.0 + attempt * 5)
-            data = commons.query({**commons.geosearch_params(
-                lat, lon, radius_m, 50, "imageinfo|coordinates", "url|extmetadata|size",
-                width=1600), **cont})
-            if "error" not in data:
-                break
+        data = commons.query({**commons.geosearch_params(
+            lat, lon, radius_m, 50, "imageinfo|coordinates", "url|extmetadata|size",
+            width=1600), **cont})
+        if "error" in data:  # busy or a rate limit: not "none there"
+            util.no_answer("Wikimedia Commons")
+            break
         pages = commons.pages(data)
         if not pages:
             break
-        titles = [page["title"] for page in pages.values()]
-        time.sleep(1.0)
-        sdc = commons.camera_pose(titles)
+        sdc = commons.camera_pose([page["title"] for page in pages.values()])
         for page in pages.values():
             detail = (page.get("imageinfo") or [{}])[0]
             meta = detail.get("extmetadata") or {}
