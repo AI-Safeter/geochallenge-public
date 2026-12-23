@@ -15,7 +15,7 @@ geochal locate photo.jpg                                  # the same, then it lo
 | you want | you get it from |
 |---|---|
 | a quick answer | `locate --quick`: the place, how near it should be, the other places it could be, the clues, a page with a map, and a file for Google Earth or QGIS |
-| the exact spot | `locate`: reverse image search, signs, OpenStreetMap, reference photos and Street View, up to 20 minutes ([full installation](#install-everything)) |
+| the exact spot | `locate`: reverse image search, signs, OpenStreetMap, reference photos and Street View, up to 20 minutes ([full installation](#install-everything), NVIDIA GPU) |
 | to test an idea yourself | [the single tools](#the-tools): a name on a sign, a licence plate, a phone prefix, a shadow, a skyline, the Street View of a place |
 | it inside your AI program | [a plugin for Claude Code, a server for Claude Desktop, Cursor and others](#use-it-from-an-agent-or-another-program) |
 | to measure a model | [the benchmark harness](docs/benchmark.md): frozen photo sets, scores, paired comparisons |
@@ -56,16 +56,18 @@ opencode` uses a free model and needs [OpenCode](https://opencode.ai) installed.
 
 It prints the place, the coordinates, a radius, the other places it could be and the clues it
 saw. The run folder holds the same as a page with a map (`answer.html`), a file for map programs
-(`answer.kml`) and everything for programs (`final.json`; `--json` prints it).
+(`answer.kml`) and everything for programs (`final.json`; `--json` prints it). When the camera
+wrote its position into one of the photos, that position is the answer, also with `--quick` (still
+a LEAD, as such a tag can be edited); what the model thinks is then on the page.
 
 The answer is a **LEAD**, the best place known, with a radius that says how sure it is;
 **CONFIRMED** means that a tool matched the exact place. Without `--quick` the run takes up to
 `--max-seconds` (1200) and needs the [full installation](#install-everything).
 
 - **Photos** as your phone or camera wrote them: JPEG, PNG, WebP or HEIC (iPhones).
-- **Several photos** of one place (other directions, the signs nearby; at most 8) go to the model
-  together, a 360 degree panorama as four views. The tools of a full run work on one of them: the
-  one that holds a GPS position, else the first.
+- **Several photos** of one place (other directions, the signs nearby) go to the model together, a
+  360 degree panorama as four views, in all at most 8 pictures. The tools of a full run work on
+  one of them: the one that holds a GPS position, else the first.
 - **`--hint TEXT`** is told to the model with the photos: a country, a year, whose trip it was.
 
 **What leaves your computer.** The photo's pixels and the hint go to the model's provider
@@ -91,8 +93,7 @@ and the lookups run without further questions; the full search, which uploads th
 On its first use it installs three small libraries under `~/.cache/geochallenge`.
 
 For the exact spot too, [install everything](#install-everything) in a clone and start
-`claude --plugin-dir /path/to/geochallenge-public`: that uses the clone where it is
-(`/plugin install` from it would copy the whole installation).
+`claude --plugin-dir /path/to/geochallenge-public`, which uses the clone where it is.
 
 **Claude Desktop, Cursor and other programs that speak MCP** (Model Context Protocol) get two
 tools, `locate` and `run` (nearly all of the [single tools](#the-tools); `help` lists them), from a
@@ -106,7 +107,9 @@ clone of this repository. In `claude_desktop_config.json` or `mcp.json`:
 On Windows with the clone inside WSL: `"command": "wsl.exe", "args": ["-e",
 "/home/YOU/geochallenge-public/skills/geolocate/geochal", "mcp"]`. Options after `--` hold for
 every `locate` it runs: `"args": ["mcp", "--", "--llm", "chat", "--model", "MODEL", "--base-url",
-"URL"]`, and that model's key goes beside `args`: `"env": {"OPENAI_API_KEY": "KEY"}`.
+"URL"]`, and that model's key goes beside `args`: `"env": {"OPENAI_API_KEY": "KEY"}`. With
+`wsl.exe` write `"env": {"OPENAI_API_KEY": "KEY", "WSLENV": "OPENAI_API_KEY"}`: Windows hands over
+only the variables that `WSLENV` names.
 
 **An agent of your own** with a shell follows [AGENTS.md](AGENTS.md); in a
 [free session](docs/agent.md#free-agent-sessions) the code keeps the log and judges its answer.
@@ -114,25 +117,23 @@ every `locate` it runs: `"args": ["mcp", "--", "--llm", "chat", "--model", "MODE
 ## Install everything
 
 For the exact spot: Linux or WSL2, Python 3.10-3.12, and an NVIDIA GPU with 8 GB or more (one
-matched pair of photos peaks at about 7.9 GB on an RTX 4060). **Without such a GPU `locate` does
-not search the Street View around its answer**, and the tools that compare photos run on the CPU,
-much slower. Environments, model weights and caches stay inside the repository, under `.cache/`.
+matched pair of photos peaks at about 7.9 GB on an RTX 4060). **Without an NVIDIA GPU `locate`
+does not search the Street View around its answer**; on a smaller or busy one the search runs on
+the CPU and mostly runs out of time. The tools that compare photos then run on the CPU too, much
+slower. Environments, model weights and caches stay inside the repository, under `.cache/`.
+
+On WSL with the repository on a Windows drive (`/mnt/c`, `/mnt/d`), write
+`GEOCHAL_VENV_HOME=~/geochallenge-venvs` in front of both `bash setup.sh` lines. Python reads
+its libraries there through a slow file bridge: importing torch and transformers took 26-83 s,
+and about 3 s from the Linux disk, on every tool that loads a model. This builds the environments
+on the Linux disk; `.cache/` keeps links to them. (Environments that exist stay where they are.)
 
 ```bash
 bash setup.sh                 # main environment + unit tests (~6 GB with torch)
 bash setup.sh --all --models  # + OCR, country, terrain environments, weights (~12 GB more)
-source .cache/env.sh          # then: geochal --help
-python3 tools/build_clue_tables.py guidebook image_clue   # optional: the GeoGuessr tips
-```
-
-On WSL with the repository on a Windows drive (`/mnt/c`, `/mnt/d`), Python reads its
-libraries through a slow file bridge: importing torch and transformers took 26-83 s
-there and about 3 s from the Linux disk, on every tool that loads a model. Build the
-environments on the Linux disk instead; `.cache/` keeps links to them, and the weights
-and caches stay in the repository:
-
-```bash
-GEOCHAL_VENV_HOME=~/geochallenge-venvs bash setup.sh --all --models
+source .cache/env.sh          # in every new terminal, also where the quick start's .venv is active
+geochal --help
+.cache/venv/bin/python tools/build_clue_tables.py guidebook image_clue   # optional: GeoGuessr tips
 ```
 
 The two tip tables behind `clue-search` and `country-tips` are not shipped (their
@@ -147,12 +148,13 @@ unless you add `--json`). [docs/commands.md](docs/commands.md) lists them with t
 and what each result is worth; `geochal TOOL --help` has every option. After the quick start alone,
 those that read text or compare photos stop at once and say what to install
 (`ocr`, `ris`, `sites`, `corridor`, `country`, `match`, `verify`, `vpr`, `scan`, `solve`,
-`terrain-locate`, `photospheres` with a photo); the others work.
+`terrain-locate`, `photospheres` with a photo); the others work, except `lens`, which needs a
+Google key or your Chrome, and `clue-search` and `country-tips`, whose tables you build first.
 
 | to find out | tools |
 |---|---|
 | what is written in the photo | `ocr`, `crop`; `geocode-name` (a name to coordinates), `corridor` (a sign names a town: every station or other feature around it, compared with photos of them) |
-| which country it is | `clues-to-countries` (script, phone prefix, domain, plate, street word), `plate` (South American formats), `word-hint` (Spanish words), `country` (the StreetCLIP model), `clue-search` and `country-tips` (about 5,400 GeoGuessr tips) |
+| which country it is | `clues-to-countries` (script, phone prefix, domain, plate, street word), `plate` (nine countries of South America in detail, 43 of the world roughly), `word-hint` (Spanish words), `country` (the StreetCLIP model), `clue-search` and `country-tips` (about 5,400 GeoGuessr tips) |
 | whether somebody else photographed it | `ris` (Yandex), `lens` (Google), `wise` and `commons` (Wikimedia), `sites` (place names found by those, compared with reference photos), `refphotos`, `street` (Panoramax) |
 | what is on the map there | `osm`, `footprints` (a drawing of the houses), `reverse`, `wikipedia`, `peaks` |
 | what Street View shows there | `pano`, `streetview`, `look`, `photospheres`; `scan` (which tiles look like the photo), `solve` (the exact panorama in one tile), `coverage` |
@@ -190,7 +192,7 @@ the code frozen before those 300 photos were drawn.
 |---|---|---|---|---|---|
 | GeoGuessr locations (a public set) | 0.909 | 0.914 | -0.005 (-0.015 to +0.003) | 6 / 37 / 83 / 96 | 7 / 36 / 85 / 96 |
 | OpenStreetView-5M, its test photos | 0.834 | 0.827 | +0.007 (-0.005 to +0.022) | 5 / 28 / 66 / 88 | 4 / 23 / 66 / 86 |
-| random Street View points of the world | 0.845 | 0.848 | -0.003 (-0.026 to +0.022) | 2 / 11 / 61 / 89 | 2 / 11 / 62 / 90 |
+| random Street View points of the world | 0.845 | 0.848 | -0.003 (-0.025 to +0.022) | 2 / 11 / 61 / 89 | 2 / 11 / 62 / 90 |
 | Wikimedia Commons, outdoors, taken in December 2026 | 0.951 | 0.950 | +0.000 (-0.006 to +0.006) | 49 / 68 / 90 / 96 | 45 / 69 / 89 / 97 |
 | all 400 | 0.884 | 0.885 | -0.000 (-0.007 to +0.007) | 62 / 144 / 300 / 369 | 58 / 139 / 302 / 369 |
 

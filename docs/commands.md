@@ -2,7 +2,7 @@
 
 | command | purpose |
 |---|---|
-| `locate PHOTO [PHOTO ...] [--quick] [--hint TEXT] [--out DIR]` | where was this photo taken? A model looks, then the agent and its tools refine; `--quick` stops after the look. Up to 8 photos of one place are looked at together (a 360 degree panorama as four views), the tools work on the one that holds a GPS position, else on the first. `--hint`: what you know already. Writes `answer.html` (a page with a map), `answer.kml` and `final.json` into DIR |
+| `locate PHOTO [PHOTO ...] [--quick] [--hint TEXT] [--out DIR]` | where was this photo taken? A model looks, then the agent and its tools refine; `--quick` stops after the look. Photos of one place are looked at together (at most 8 pictures; a 360 degree panorama counts as four), the tools work on the one that holds a GPS position, else on the first. `--hint`: what you know already. Writes `answer.html` (a page with a map), `answer.kml` and `final.json` into DIR |
 | `mcp [-- OPTIONS]` | the tools for programs that speak the Model Context Protocol, over stdin and stdout: `locate` and `run` (nearly all of the tools below; `help` lists them); OPTIONS hold for every `locate` ([set-up](../README.md#use-it-from-an-agent-or-another-program)) |
 | `exif IMAGE` | EXIF / GPS / FOV metadata |
 | `ocr IMAGE` | text, script, language and plate boxes (RapidOCR) |
@@ -27,7 +27,7 @@
 | `scan IMAGE [--cell LAT,LON ...] [--area S,W,N,E] [--out DIR]` | rank candidate 0.12-degree tiles (`--cell`: at most 8 tile centres; `--area`: every tile of a small territory or island group with official coverage, a box of at most 400 tiles; tiles without coverage are skipped with one lookup each, 16 covered tiles are scanned a run and `area.more` lists ready lines for the rest) by the one official Street View frame of each that looks most like the photo, VPR only, no matcher (~10-30 s a tile); names `best_bbox` and each tile's `top_pano`. A ranking of look-alikes, never a confirmation; compare tops within one scan only |
 | `solve IMAGE --bbox S,W,N,E --out DIR` (or `--near LAT,LON`: the tile around a point, searched the more thoroughly the nearer to it) | match the photo against the official Street View of one tile (<= 0.12 deg, 3-18 min): coverage (point by point where the coverage index lists nothing), coarse VPR, a fine VPR round, RoMa dense matching, verdict FOUND / LEAD / NONE with a one-line `reading` of what it rests on. FOUND (the panorama at the place or a neighbour of it) needs a sharp top match (frac50 >= 0.01), a second panorama within 80 m that passes `verify`'s bar (0.003), and a top 10x every row beyond 300 m. A match is only a LEAD while a look-alike spot in the tile went unscored, unless it is so strong (0.05) that the run stops by itself. Time-boxed: a run cut short says `partial`, and its NONE rules nothing out |
 | `coverage --bbox S,W,N,E` | fraction of Street View panos covered by the candidate set |
-| `plate PLATE` / `word-hint TEXT` | small country tables: the plate formats of nine South American countries, and Spanish vocabulary (it takes every text for Spanish) |
+| `plate PLATE` / `word-hint TEXT` | small country tables: the plate formats of nine South American countries (`candidates`) and the usual format of 43 countries, compared with its spaces and dashes (`clue_ranking`); Spanish vocabulary (it takes every text for Spanish) |
 | `ris IMAGE [--page PAGE] [--match]` | reverse image search: per-row titles/domains, recurring names, geocoded top names; `--match` (minutes of matcher time, so not in the agent prelude; for a landmark the titles name) downloads the top 12 similar-image rows, ranks them with the matcher, runs verify_pair on the best 4 and geocodes the page text and URL slug of same_place rows: a lead, never a confirmation |
 | `lens IMAGE --out DIR [--wait N]` | Google reverse image search: Vision API with `GOOGLE_VISION_API_KEY`; without it, Lens in your own Chrome through undetected-chromedriver (WSL, `setup.sh --lens-uc`; rows plus Google's page text), or with `--wait N` Lens in your Chrome for you to solve a captcha (`setup.sh --lens-chrome`), else status `unavailable` (nothing sent) |
 | `wise IMAGE --out DIR [--top N]` | keyless visual search over ~50 M Wikimedia Commons photos (WISE, Oxford VGG demo on Wikimedia Cloud, index ~2023): similar photos, their categories, geotag clusters within 300 m, place names; unverified hints that `sites` also reads. Manual use only: it is not offered to the agent's brain (its top cluster had a median error of 2563 km on 64 street photos) |
@@ -44,8 +44,9 @@
 | `session start IMAGE --out OUT` / `run OUT -- TOOL ARGS` / `wait OUT` / `final OUT --claim JSON` | free session mode: an outside agent runs the tools itself, the code judges its final claim (see [Free agent sessions](agent.md#free-agent-sessions)) |
 
 The table names the main options; `geochal TOOL --help` lists them all. Add `--json` to a command
-that prints text (`locate`, `session`, `shadow`, `sites`, `wise`, `refsheet`, `footprints`) for
-JSON; JSON is compact by default and `--pretty` indents it.
+that prints text (`locate`, `shadow`, `sites`, `wise`, `refsheet`, `footprints`) for JSON; JSON is
+compact by default and `--pretty` indents it. `session` always prints text; its tools' full
+results are in `OUT/session/log.jsonl`.
 
 ## How a match is judged
 
@@ -71,7 +72,9 @@ and `match` have no such check.
 ## Design notes
 
 - Every command is non-interactive and, with `--json`, returns one JSON document, so agents can
-  chain commands without parsing prose. The exit code is 1 when a command got nowhere.
+  chain commands without parsing prose. The exit code is 1 when the answer is an `error`. Finding
+  nothing is an answer and ends with 0. So does a search of several places or services that did
+  not answer (read its `warning` or `errors`), and `session run`, whatever its tool said.
 - Images are referenced by path (the matcher commands also take Wikimedia Commons
   URLs, downloaded once; any other URL is an error); visual inspection is left to
   whatever viewer the caller has.
