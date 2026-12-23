@@ -145,9 +145,9 @@ class TestProtocol(ServerTest):
 
 class TestRun(ServerTest):
     def test_a_command_really_runs(self):
-        result = self.client.call("run", command="word-hint colectivo")
+        result = self.client.call("run", command="clues-to-countries --fact phone=+49")
         self.assertFalse(result["isError"])
-        self.assertIn("ranking", result["content"][0]["text"])
+        self.assertIn("Germany", result["content"][0]["text"])
 
     def test_no_file_of_the_folder_it_was_started_in_runs(self):
         for name in ("json.py", "geochallenge.py", "sitecustomize.py"):

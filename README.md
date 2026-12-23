@@ -141,7 +141,7 @@ quick start alone, those that read text or compare photos stop at once and say w
 | to find out | tools |
 |---|---|
 | what is written in the photo | `ocr`, `crop`; `geocode-name` (a name to coordinates), `corridor` (a sign names a town: every station or other feature around it, compared with photos of them) |
-| which country it is | `clues-to-countries` (script, phone prefix, domain, plate, street word), `plate`, `word-hint`, `country` (the StreetCLIP model), `clue-search` and `country-tips` (about 5,400 GeoGuessr tips) |
+| which country it is | `clues-to-countries` (script, phone prefix, domain, plate, street word), `plate`, `word-hint` (Spanish words), `country` (the StreetCLIP model), `clue-search` and `country-tips` (about 5,400 GeoGuessr tips) |
 | whether somebody else photographed it | `ris` (Yandex), `lens` (Google), `wise` and `commons` (Wikimedia), `sites` (place names found by those, compared with reference photos), `refphotos`, `street` (Panoramax) |
 | what is on the map there | `osm`, `footprints` (a drawing of the houses), `reverse`, `wikipedia`, `peaks` |
 | what Street View shows there | `pano`, `streetview`, `look`, `photospheres`; `scan` (which tiles look like the photo), `solve` (the exact panorama in one tile), `coverage` |
