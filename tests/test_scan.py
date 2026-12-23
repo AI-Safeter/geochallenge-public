@@ -369,12 +369,14 @@ class TestPano(unittest.TestCase):
     def test_a_lookup_that_failed_is_not_told_as_no_street_view(self):
         from geochallenge.providers import streetview_web as sv
         point = ["--lat", "15.3", "--lon", "-61.4"]
-        for words in (["pano", *point], ["streetview", *point, "--out", "o"],
-                      ["look", *point, "--yaw", "0", "--out", "o"]):
-            for answer, status in (({"error": "request failed after 1 attempts"}, 1),
-                                   ({"found": False, "panoid": None}, 0)):
-                with mock.patch.object(sv, "find", return_value=dict(answer)), \
-                        mock.patch.object(sv, "find_official", return_value=dict(answer)), \
+        look = ["look", *point, "--yaw", "0", "--out", "o"]  # asks for any, then an official one
+        lost, none = {"error": "request failed after 1 attempts"}, {"found": False, "panoid": None}
+        for words in (["pano", *point], ["streetview", *point, "--out", "o"], look):
+            for near, official, status in ((lost, lost, 1), (none, none, 0),
+                                           *([(lost, none, 1), (none, lost, 1)]
+                                             if words is look else [])):
+                with mock.patch.object(sv, "find", return_value=dict(near)), \
+                        mock.patch.object(sv, "find_official", return_value=dict(official)), \
                         contextlib.redirect_stdout(io.StringIO()) as printed:
                     self.assertEqual(cli.main([*words, "--json"]), status, words)
                 told = json.loads(printed.getvalue())
