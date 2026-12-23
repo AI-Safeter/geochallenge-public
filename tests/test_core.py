@@ -5,15 +5,17 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import tokenize
 import unittest
+import warnings
 from datetime import datetime
 from unittest import mock
 
-from PIL import Image
+from PIL import Image, features
 
 from geochallenge import cli, util
 from geochallenge.solar import shadow_search, solar_position
@@ -132,6 +134,7 @@ class TestSmallInstallation(unittest.TestCase):
                 (["photospheres", "a.jpg", "--lat", "48", "--lon", "11", "--out", "o"],
                  "`bash setup.sh`"),
                 (["country", "a.jpg"], "`bash setup.sh --all`"),
+                (["ocr", "a.jpg"], "`bash setup.sh --all`"),
                 (["terrain-locate", "a.jpg", "--bbox", "46,8,46.1,8.1"], "`bash setup.sh --all`")):
             with self.subTest(words[0]):
                 status, error = self.told(*words)
@@ -159,6 +162,23 @@ class TestSmallInstallation(unittest.TestCase):
         self.assertIn("playwright", error)
         self.assertIn("`bash setup.sh`", error)
 
+    def test_a_small_library_is_no_reason_for_the_large_installation(self):
+        with mock.patch.dict(sys.modules, {"PIL": None}):
+            status, error = self.told("crop", "a.jpg", "--box", "0,0,9,9", "--output", "b.png")
+        self.assertEqual(status, 1)
+        self.assertIn("pip install Pillow numpy pi-heif", error)
+        self.assertNotIn("setup.sh", error)
+
+    def test_what_works_without_the_matcher_is_let_through(self):
+        for words in (["match", "a.jpg", "no.jpg"],
+                      ["solve", "a.jpg", "--cities", "no.json", "--out", "o"]):
+            with mock.patch("importlib.util.find_spec", return_value=object()):  # OpenCV is there
+                error = self.told(*words)[1]
+                self.assertIn(words[-1] if words[0] == "match" else "no.json", error)
+                self.assertNotIn("needs", error)
+        with mock.patch("importlib.util.find_spec", return_value=None):
+            self.assertIn("match needs", self.told("match", "a.jpg", "no.jpg")[1])
+
     def test_a_library_got_another_way_is_enough(self):  # pip install playwright, no setup.sh
         with mock.patch.object(cli, "cmd_ris", return_value=({"rows": []}, None)):
             self.assertEqual(self.told("ris", "a.jpg"), (0, ""))
@@ -170,6 +190,46 @@ class TestSmallInstallation(unittest.TestCase):
 
     def test_a_matcher_that_builds_itself_on_first_use_is_let_through(self):
         self.assertNotIn("needs", self.told("vpr", "a.jpg", "b.jpg", GEOCHAL_AUTO_INSTALL="1")[1])
+
+
+class TestExitCode(unittest.TestCase):
+    """A script, or a program behind `geochal mcp`, sees nothing else of a failure."""
+
+    def status(self, answer):
+        with mock.patch.object(cli, "cmd_pano", return_value=(answer, None)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return cli.main(["pano", "--lat", "48", "--lon", "11"])
+
+    def test_an_answer_that_is_an_error_is_a_failure(self):
+        for answer in ({"error": "no network"}, {"status": "error", "note": "service down"},
+                       {"verdict": "NONE", "error": "no town matches"},
+                       {"verdict": "NONE", "thought": "LLM failed at the first look: x"}):
+            self.assertEqual(self.status(answer), 1, answer)
+
+    def test_an_answer_is_none(self):
+        for answer in ({"found": False}, {"error": None, "rows": []}, [{"error": "one row"}],
+                       {"verdict": "NONE"}, {"verdict": "LEAD", "partial": True,
+                                             "error": "the matcher failed on 2 references"}):
+            self.assertEqual(self.status(answer), 0, answer)
+
+
+class TestPictureTooLarge(unittest.TestCase):
+    def told(self, side):
+        with tempfile.TemporaryDirectory() as folder, warnings.catch_warnings(record=True) as said, \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            path = os.path.join(folder, "large.png")
+            Image.new("1", (side, 9000)).save(path)
+            return cli.main(["exif", path]), printed.getvalue(), [str(line.message) for line in said]
+
+    def test_it_is_told_in_plain_words(self):
+        status, text, _said = self.told(20000)
+        self.assertEqual(status, 1)
+        self.assertRegex(text, "Image size .180000000 pixels.*: save a smaller copy")
+        self.assertNotIn("attack", text)
+
+    def test_a_large_one_that_is_read_raises_no_alarm(self):  # a 108-megapixel phone
+        status, _text, said = self.told(12000)
+        self.assertEqual((status, said), (0, []))
 
 
 # 64 x 32, red on the left and blue on the right, taken at 48.1 N 11.6 E
@@ -241,6 +301,31 @@ class TestHeic(unittest.TestCase):
         status, told = self.run_it("exif", self.photo)
         self.assertEqual(status, 1)
         self.assertRegex(told["error"], "my phone.heic is cut off")
+
+    @unittest.skipUnless(importlib.util.find_spec("pi_heif"), "needs pi-heif")
+    def test_a_damaged_exif_block_costs_only_itself(self):
+        with open(self.photo, "wb") as handle:
+            handle.write(PHONE_PICTURE.replace(b"MM\0*", b"XX\0*"))
+        with contextlib.redirect_stderr(io.StringIO()) as noted:
+            status, told = self.run_it("exif", self.photo)
+        self.assertEqual((status, told.get("size"), told.get("gps")), (0, [64, 32], None), told)
+        self.assertIn("my phone.heic: its EXIF block cannot be kept", noted.getvalue())
+
+    @unittest.skipUnless(importlib.util.find_spec("pi_heif"), "needs pi-heif")
+    def test_a_file_to_write_is_not_read(self):
+        out = os.path.join(self.folder, "out.heic")  # an earlier file of that name
+        shutil.copy(self.photo, out)
+        status, told = self.run_it("crop", self.photo, "--box", "0,0,9,9", "--output", out)
+        self.assertEqual((status, list(told)), (1, ["error"]))
+
+    @unittest.skipUnless(features.check("avif"), "this Pillow reads no AVIF")
+    def test_an_avif_picture_with_the_general_brand_is_pillows(self):
+        path = os.path.join(self.folder, "a.avif")
+        Image.new("RGB", (64, 48)).save(path)
+        with open(path, "r+b") as handle:
+            handle.seek(8)
+            handle.write(b"mif1")
+        self.assertEqual(util.readable(path), path)
 
     def test_everything_else_stays_as_it_is(self):
         text = os.path.join(self.folder, "a.txt")

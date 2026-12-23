@@ -431,10 +431,11 @@ def readable(path):
         return path
     try:
         with open(path, "rb") as handle:
-            head = handle.read(12)
+            head = handle.read(256)
     except OSError:  # the command says so
         return path
-    if head[4:8] != b"ftyp" or head[8:] not in HEIC:
+    brands = head[8:int.from_bytes(head[:4], "big")]
+    if head[4:8] != b"ftyp" or brands[:4] not in HEIC or b"avif" in brands or b"avis" in brands:
         return path
     if _cut_off(path):
         raise ValueError(f"{path} is cut off: copy it once more")
@@ -451,7 +452,13 @@ def readable(path):
     pi_heif.register_heif_opener()  # it turns the picture upright too
     partial = f"{copy}.{os.getpid()}.part"
     with Image.open(path) as picture:
-        picture.convert("RGB").save(partial, "JPEG", quality=95, exif=picture.getexif())
+        pixels = picture.convert("RGB")
+        try:
+            pixels.save(partial, "JPEG", quality=95, exif=picture.getexif())
+        except Exception as exc:  # damaged, or longer than a JPEG's may be: the picture counts
+            pixels.save(partial, "JPEG", quality=95, exif=b"")
+            print(f"{path}: its EXIF block cannot be kept ({exc}), so its position, time and "
+                  "camera are not known", file=sys.stderr)
     os.replace(partial, copy)
     return copy
 

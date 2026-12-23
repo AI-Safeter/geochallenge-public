@@ -259,7 +259,8 @@ def panorama_in(path):
     """The picture when a photo is a full 360 degree panorama (twice as wide as high, its right
     edge going on at its left), without black rows that a download left below it; else None.
     Of 80 Street View panoramas the step from edge to edge was at most 1.45 times the usual step
-    between columns, of 300 photos cropped to this shape at least 1.89 times."""
+    between columns, of 300 photos cropped to this shape at least 1.89 times. From sky to ground
+    the edge of those panoramas spans at least 97 levels of brightness, a frame's none."""
     from PIL import Image, ImageChops
     with Image.open(path) as picture:
         width, height = picture.size
@@ -272,6 +273,9 @@ def panorama_in(path):
         return None
     whole = whole.crop((0, 0, width, rows))
     small = whole.resize((512, 256), Image.BOX)
+    edge = small.crop((0, 0, 1, small.height)).getextrema()
+    if max(high - low for low, high in edge) <= 12:  # a frame, or bars beside a photo
+        return None
     step = ImageChops.difference(small, ImageChops.offset(small, 1, 0)).tobytes()
     row = 3 * small.width  # the steps to a column from the one before it, for the first the last
     steps = [sum(sum(step[value::row]) for value in range(start, start + 3))

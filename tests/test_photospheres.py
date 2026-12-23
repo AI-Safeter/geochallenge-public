@@ -388,11 +388,12 @@ class TestEvidence(unittest.TestCase):
 class TestPanoramaPhoto(unittest.TestCase):
     """A 360 degree panorama is known by its shape and by its right edge going on at its left."""
 
-    def told(self, columns, size=(2048, 1024), black_below=0):
+    def told(self, columns, size=(2048, 1024), black_below=0, sky=40):
         import numpy as np
         from PIL import Image
         level = np.interp(np.arange(size[0]), np.linspace(0, size[0], len(columns)), columns)
         pixels = np.repeat(np.tile(level.astype(np.uint8), (size[1], 1))[..., None], 3, 2)
+        pixels[:size[1] // 2] += np.uint8(sky)
         pixels = np.concatenate([pixels, np.zeros((black_below, size[0], 3), np.uint8)])
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "photo.png")
@@ -411,7 +412,8 @@ class TestPanoramaPhoto(unittest.TestCase):
     def test_an_ordinary_photo(self):
         self.assertIsNone(self.told([10, 200, 60, 40]))  # as wide, but its edges do not meet
         self.assertIsNone(self.told([10, 200, 60, 10], size=(2048, 1536)))  # another shape
-        self.assertIsNone(self.told([90, 90]))  # one flat colour: nothing to tell
+        self.assertIsNone(self.told([90, 90]))  # nothing to tell from its columns
+        self.assertIsNone(self.told([10, 200, 60, 10], sky=5))  # its edges are a frame
         self.assertIsNone(self.told([10, 200, 60, 10], size=(1024, 512)))  # views of 256 pixels
 
 
