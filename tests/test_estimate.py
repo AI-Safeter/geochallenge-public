@@ -16,7 +16,7 @@ from unittest import mock
 from PIL import Image
 from PIL.TiffImagePlugin import IFDRational
 
-from geochallenge import cli
+from geochallenge import answer, cli
 from geochallenge.agent import estimate as first, loop
 from geochallenge.agent.llm import LLMError, LLMQuotaError
 from geochallenge.agent.loop import (budget_final, evidence_from, run_agent, time_limit,
@@ -709,6 +709,23 @@ class TestPhotoGps(RunCase):
         self.assertEqual((named["verdict"], named["location"]["lat"]), ("LEAD", GLENMOOR[0]))
 
 
+class TestHint(RunCase):
+    def test_what_the_person_knows_reaches_the_look_and_the_brain(self):
+        eyes = Model(FORTVILLE_LOOK)
+        self.agent(eyes, hint="  a holiday in\nKelmora, 1995 ")
+        self.assertEqual(eyes.calls[0]["messages"][-1]["content"], first.ESTIMATE_PROMPT
+                         + "\nThe person asking knows this about it: a holiday in Kelmora, 1995")
+        self.assertIn("THE PERSON ASKING KNOWS (a lead, never a confirmation): a holiday in "
+                      "Kelmora, 1995\n", self.brain.calls[0]["messages"][-1]["content"])
+
+    def test_without_one_nothing_is_said(self):
+        for nothing in (None, " "):
+            eyes = Model(FORTVILLE_LOOK)
+            self.agent(eyes, hint=nothing)
+            self.assertEqual(eyes.calls[0]["messages"][-1]["content"], first.ESTIMATE_PROMPT)
+            self.assertNotIn("PERSON ASKING", self.brain.calls[0]["messages"][-1]["content"])
+
+
 class TestSeveralPhotos(RunCase):
     """More photos of the same place: every one is looked at, the tools work on the first."""
 
@@ -838,6 +855,14 @@ class TestLocateCommand(RunCase):
         self.assertEqual((status, sizes), (1, []))
         self.assertIn("at most 8 pictures", text)
 
+    def test_a_hint_goes_along(self):
+        eyes = Model(FORTVILLE_LOOK)
+        with mock.patch("geochallenge.agent.make_llm", return_value=eyes), \
+                mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": self.tmp}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["locate", self.image, "--quick", "--hint", "near Kelmora"])
+        self.assertIn("near Kelmora", eyes.calls[0]["messages"][-1]["content"])
+
     def test_a_panorama_keeps_its_own_position(self):
         tags = Image.Exif()
         tags.get_ifd(0x8825).update({1: "N", 2: (52.0, 30.0, 0.0), 3: "E", 4: (13.0, 24.0, 0.0)})
@@ -915,8 +940,9 @@ class TestPrintedAnswer(unittest.TestCase):
     """What a person reads after `locate`: the verdict, where, and what the answer rests on."""
 
     def text(self, verdict, location, evidence=(), estimate=None, **more):
-        return cli._located({"verdict": verdict, "location": location, "out": "runs/x",
-                             "evidence": list(evidence), "estimate": estimate, **more})
+        return answer.as_text(answer.summary({
+            "verdict": verdict, "location": location, "out": "runs/x",
+            "evidence": list(evidence), "estimate": estimate, **more}))
 
     def estimate(self, *places):
         return first.parse_look(look(*places, clues=("yellow road signs", "")))[0]

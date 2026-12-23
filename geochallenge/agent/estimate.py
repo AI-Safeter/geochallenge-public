@@ -84,14 +84,17 @@ def place_name(place):
     return ", ".join(part for part in (place["place"], place["country"]) if part)
 
 
-def take_estimate(looker, views, out, record):
+def take_estimate(looker, views, out, record, hint=""):
     """One look of the model ``looker``: (answer, None), also written to OUT/estimate.json, or
-    (None, why) when it named no place. A call that failed raises its LLMError."""
+    (None, why) when it named no place. A call that failed raises its LLMError. ``hint``: what
+    the person asking knows about the photo."""
     photos = [clean_copy(path, os.path.join(out, LOOK_DIR, f"first_look{number or ''}.jpg"),
                          PHOTO_MAX_SIDE)["path"]
               for number, path in enumerate([views.image, *views.others])]
     question = ESTIMATE_PROMPT if len(photos) == 1 else ESTIMATE_PROMPT.replace(
         SEVERAL[0], SEVERAL[1].format(len(photos)))
+    if hint:
+        question += f"\nThe person asking knows this about it: {hint}"
     path = os.path.join(out, ESTIMATE_FILE)
     with contextlib.suppress(FileNotFoundError):  # an earlier run's, when OUT is reused
         os.remove(path)

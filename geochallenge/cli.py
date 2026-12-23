@@ -1024,7 +1024,7 @@ def cmd_agent(args):
         prelude=tuple(part.strip() for part in args.prelude.split(",") if part.strip()),
         log=lambda line: print(line, file=sys.stderr, flush=True), vision=vision,
         inventory=vision and not args.no_inventory, looker=looker,
-        others=getattr(args, "others", ()))
+        others=getattr(args, "others", ()), hint=getattr(args, "hint", None))
     return final, None
 
 
@@ -1065,6 +1065,7 @@ def cmd_locate(args):
     """Photos of one place in, one place out, with nobody driving: `agent` with the measured
     defaults."""
     import datetime
+    from . import answer
     from .util import cache_dir
     if not args.out:  # every run its own folder: an earlier answer is never overwritten
         stem = os.path.splitext(os.path.basename(args.photos[0]))[0]
@@ -1074,54 +1075,11 @@ def cmd_locate(args):
     if args.quick:
         args.max_steps, args.prelude, args.no_inventory = 0, "exif", True
     final, _text = cmd_agent(args)
-    return final, _located(final)
-
-
-def _same_point(first, second):
-    return all(first.get(key) == second.get(key) for key in ("lat", "lon"))
-
-
-def _located(final):
-    """The answer of a `locate` run as text for a person: the verdict, the place, the record
-    or the look it rests on, and what went wrong."""
-    from .agent.estimate import place_name
-    from .agent.loop import _confirmations, _sure
-    from .bench.run import llm_failure
-    place, estimate = final.get("location") or {}, final.get("estimate") or {}
-    verdict, missing = final["verdict"], final.get("missing") or ""
-    if isinstance(missing, list):  # the model's own words, in whatever shape it gave them
-        missing = "; ".join(map(str, missing))
-    name = place.get("name") or "unnamed place"
-    lines = []
-    if verdict == "NONE":
-        lines.append(f"NONE: {final.get('thought') or missing or 'no model named a place'}")
-    elif place.get("lat") is None:
-        lines.append(f"{verdict}: {name} (no coordinates)")
-    else:
-        point, radius = f"{place['lat']:.6f},{place['lon']:.6f}", place.get("uncertainty_km")
-        lines += [f"{verdict}: {name} {point}" + (f" +/- {radius:g} km" if radius else ""),
-                  f"map: https://www.google.com/maps?q={point}"]
-        records = final.get("evidence") or []
-        if verdict == "CONFIRMED":  # weaker records of the same point may precede the one
-            records = _sure(_confirmations(records)[0])
-        record = next((item for item in records if _same_point(item, place)), None)
-        if record:
-            lines.append(f"basis: {record.get('detail') or record.get('kind')}")
-        elif _same_point(place, estimate):
-            lines.append("basis: what the model sees in the photo; no tool confirmed it")
-            lines.append("places it could be: " + "; ".join(
-                f"{place_name(item)} {item['p']:.0%}" for item in estimate["places"][:5]))
-            lines += [f"- {clue}" for clue in estimate["clues"] if clue]
-        else:
-            lines.append("basis: a point that a tool gave; nothing confirmed it")
-        if missing and not _same_point(place, estimate):
-            lines.append(f"still missing: {missing}")
-    lost, failure = final.get("no_look"), llm_failure(final)
-    if verdict != "NONE" and failure and failure != lost:
-        lines.append(f"stopped early: {final.get('thought') or final['invalid']}")
-    if verdict != "NONE" and lost:
-        lines.append(f"no first look: {lost}")
-    return "\n".join(lines + [f"run folder: {final['out']}"])
+    try:
+        shown = f"page: {answer.write(final)}"
+    except OSError as exc:  # the answer itself is printed below
+        shown = f"no answer page: {exc}"
+    return final, f"{answer.as_text(answer.summary(final))}\n{shown}"
 
 
 def cmd_clues_to_countries(args):
@@ -2072,6 +2030,9 @@ def build_parser():
                         "tools work on the first")
     p.add_argument("--quick", action="store_true",
                    help="only the look (seconds): no search, no matching, no GPU")
+    p.add_argument("--hint", metavar="TEXT",
+                   help="what you know about the photo already: a country, a region, a year, "
+                        "whose trip it was")
     p.add_argument("--out", help="run folder (default: a new one under the cache)")
     p.add_argument("--llm", default="claude",
                    help="claude (default: headless Claude Code) | opencode | chat, see agent")

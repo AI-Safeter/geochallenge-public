@@ -1853,6 +1853,8 @@ def _prompt(state, registry, max_steps, views=None):
     rules = vision_rules(RULES) if views else RULES  # a seeing brain gets its rules
     lines = [f"QUERY IMAGE (IMAGE in commands): {state['image']}",
              f"OUTPUT DIRECTORY (OUT in commands): {state['out']}", "",
+             *([f"THE PERSON ASKING KNOWS (a lead, never a confirmation): {state['hint']}", ""]
+               if state.get("hint") else []),
              *(views.prompt_lines() + [""] if views else []),
              "AVAILABLE COMMANDS (cost hint in brackets):",
              catalog_text("IMAGE", "OUT", registry),
@@ -1932,7 +1934,7 @@ def prelude_final(evidence, region_rows):
 def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
               execute=None, prelude=PRELUDE_TOOLS,
               max_seconds=None, tool_timeout=1200, reverse_geocoder=None,
-              log=None, vision=False, inventory=False, looker=None, others=()):
+              log=None, vision=False, inventory=False, looker=None, others=(), hint=None):
     """Run the tool-calling loop; returns the final answer dict.
 
     ``llm`` needs ``complete(messages, tools)``; ``execute`` is an optional
@@ -1949,7 +1951,8 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     asked before anything else. Its answer stands unless a record may replace it
     (:func:`_may_replace`), so with ``max_steps`` 0 and no prelude it is the run's answer.
     ``others`` (with ``vision``): more photos of the same place; the look and the brain's first
-    calls see them, the tools work on ``image``.
+    calls see them, the tools work on ``image``. ``hint``: what the person asking knows about
+    the photo, for the look and the brain.
 
     ``prelude`` entries "tool:auto" run only when their gate says they can add something
     (sites_skip_reason).
@@ -1967,7 +1970,7 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     views = BrainViews(image, out, others) if vision else None
     trace_path = os.path.join(out, "trace.jsonl")
     executor = execute or Executor().run
-    state = {"image": image, "out": out, "step": 0,
+    state = {"image": image, "out": out, "step": 0, "hint": " ".join((hint or "").split()),
              "hypotheses": [], "evidence": [], "history": [], "last_result": None,
              "region_rows": [], "solve_runs": 0, "points": [], "point_tools": {}}
     files = RunFiles(image, out)
@@ -2185,7 +2188,8 @@ def run_agent(image, out, max_steps=25, llm=None, registry=REGISTRY,
     run_prelude([item for item in items if item[0] == "exif"])
     if views and looker:  # t=0: where could this be?
         try:
-            state["estimate"], no_look = first.take_estimate(looker, views, out, record)
+            state["estimate"], no_look = first.take_estimate(looker, views, out, record,
+                                                             state["hint"])
         except LLMQuotaError as exc:
             no_look = f"out of quota at the first look: {exc}"
             if max_steps <= 0:  # else the brain may be another model, with quota left
