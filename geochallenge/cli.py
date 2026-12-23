@@ -1082,6 +1082,14 @@ def cmd_locate(args):
     return final, f"{answer.as_text(answer.summary(final))}\n{shown}"
 
 
+def cmd_mcp(args):
+    from .mcp import serve
+    build_parser().parse_args(["locate", "PHOTO", *args.options])  # a wrong one ends it now
+    _exit_on_sigterm()
+    serve(sys.stdin, sys.stdout, args.options)
+    sys.exit()  # `main` would print a result among the messages
+
+
 def cmd_clues_to_countries(args):
     from .clues.countries import clues_to_countries, parse_facts
     return clues_to_countries(parse_facts(args.facts, args.fact)), None
@@ -2044,6 +2052,12 @@ def build_parser():
                    help="wall-clock budget (default 1200; --quick needs about 10)")
     p.set_defaults(func=cmd_locate, max_steps=25, text_only=False, no_inventory=False,
                    llm_timeout=600, tool_timeout=1200, prelude=",".join(PRELUDE_TOOLS))
+
+    p = sub.add_parser("mcp", help="the tools for programs that speak the Model Context Protocol "
+                                   "(Claude Desktop, Cursor, ...), over stdin and stdout")
+    p.add_argument("options", nargs="*", metavar="-- OPTIONS",
+                   help="for every `locate` it runs, e.g. -- --llm chat --model M --base-url URL")
+    p.set_defaults(func=cmd_mcp)
 
     p = sub.add_parser("agent", parents=[common],
                        help="LLM-driven geolocation agent over the toolkit (the brain sees "

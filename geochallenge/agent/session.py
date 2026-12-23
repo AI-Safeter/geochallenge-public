@@ -386,16 +386,25 @@ def _shown(result):
     long fields last when it would not fit the print: a benchmark run (2026-12-12), solve's verdict,
     top and gate checks came after 140 KB of rows, past the cut; the session saw only
     "partial" and filed the country point, 56 km off, with the solve's top 0.26 km off."""
-    if isinstance(result, dict) and isinstance(result.get("text"), str):
-        return result["text"]
     if not isinstance(result, dict):
         return result
+    if "result" in result and isinstance(result.get("text"), str):  # the executor's envelope
+        return result["text"]
     sizes = {key: len(json.dumps(value, ensure_ascii=False, default=str))
              for key, value in result.items()}
     if sum(sizes.values()) <= PRINT_CHARS:
         return result
     return {**{key: value for key, value in result.items() if sizes[key] < SHORT_FIELD_CHARS},
             **{key: value for key, value in result.items() if sizes[key] >= SHORT_FIELD_CHARS}}
+
+
+def shown_text(result, rest):
+    """The start of a tool's result as a model reads it; ``rest`` says where the rest is."""
+    shown = _shown(result)
+    text = shown if isinstance(shown, str) else json.dumps(shown, ensure_ascii=False, default=str)
+    if len(text) > PRINT_CHARS:
+        text = text[:PRINT_CHARS] + f"\n... ({len(text)} chars; {rest})"
+    return text
 
 
 def final(out, claim, reverse_geocoder=reverse_geocoder_cached):
@@ -474,22 +483,17 @@ def cmd_session(args):
         if not tokens:
             raise SystemExit("usage: session run OUT -- TOOL ARGS ...")
         entry = run_tool(out, tokens, tool_timeout=args.tool_timeout)
-        shown = _shown(entry["result"])
-        text = shown if isinstance(shown, str) else json.dumps(shown, ensure_ascii=False,
-                                                               default=str)
-        if len(text) > PRINT_CHARS:
-            text = (text[:PRINT_CHARS] + f"\n... ({len(text)} chars; the full result is step "
-                    f"{entry['step']} of {os.path.join(out, 'session', 'log.jsonl')})")
+        text = shown_text(entry["result"], f"the full result is step {entry['step']} of "
+                                           + os.path.join(out, "session", "log.jsonl"))
         return {"step": entry["step"], "command": entry["command"],
                 "seconds": entry["seconds"]}, f"[step {entry['step']}] {entry['command']} " \
                                               f"({entry['seconds']} s)\n{text}"
     if args.action == "wait":
         status = wait(out, max_seconds=args.max_wait)
         shown = {**status, "result": _shown(status["result"])} if "result" in status else status
-        text = json.dumps(shown, ensure_ascii=False, default=str)
-        if len(text) > PRINT_CHARS:
-            text = (text[:PRINT_CHARS] + f"\n... ({len(text)} chars; the full result is step "
-                    f"{status.get('step')} of {os.path.join(out, 'session', 'log.jsonl')})")
+        text = shown_text(json.dumps(shown, ensure_ascii=False, default=str),
+                          f"the full result is step {status.get('step')} of "
+                          + os.path.join(out, "session", "log.jsonl"))
         return {key: status.get(key) for key in ("status", "step", "command")}, text
     if args.action == "final":
         try:

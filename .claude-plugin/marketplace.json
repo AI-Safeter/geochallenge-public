@@ -1,0 +1,12 @@
+{
+  "name": "geochallenge",
+  "owner": { "name": "AI-Safeter" },
+  "description": "GeoChallenge: find out where a photo was taken",
+  "plugins": [
+    {
+      "name": "geochallenge",
+      "source": "./",
+      "description": "Find out where a photo was taken: a place with a radius in seconds, then tools for the exact spot"
+    }
+  ]
+}

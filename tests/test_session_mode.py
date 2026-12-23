@@ -126,6 +126,13 @@ class TestSessionMode(unittest.TestCase):
         self.assertTrue(all(line.startswith(f"solve {self.image} --bbox ") for line in lines))
         self.assertTrue(all("--out " + self.out in line for line in lines))
 
+    def test_a_result_with_a_text_field_is_shown_whole(self):
+        # word-hint repeats the words asked for, lens gives the page's text beside its rows:
+        # only the executor's envelope ({"result", "text"}) stands for a tool's own print
+        lens = {"status": "ok", "text": "page words", "rows": [{"title": "Fortville halt"}]}
+        self.assertEqual(session._shown(lens), lens)
+        self.assertEqual(session._shown({"result": lens, "text": "a table"}), "a table")
+
     def test_a_big_scan_prints_its_solve_lines_before_the_cut(self):
         tiles = {"tiles": [{"cell": [20.0 + k * 0.12, 30.0], "top": 0.2 - k / 1000,
                             "bbox": f"{19.94 + k * 0.12:g},29.94,{20.06 + k * 0.12:g},30.06",
