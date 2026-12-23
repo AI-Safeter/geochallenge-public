@@ -213,6 +213,13 @@ chmod +x "$folder/bin/python" "$folder/bin/pip"
         self.assertEqual(os.listdir(self.made), ["venv"])
 
     @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
+    def test_one_that_no_longer_works_is_built_anew(self):
+        self.write(os.path.join(self.made, "venv", "bin", "python"), "#!/bin/sh\nexit 1\n")
+        self.builder("python3")  # the system's Python was replaced since then
+        self.assertEqual(self.run_it("x")[0][0], ["x"])
+        self.assertEqual(os.listdir(self.made), ["venv"])
+
+    @unittest.skipIf(shutil.which("uv", path=ELSEWHERE), "its uv would be found")
     def test_a_first_call_that_is_stopped_leaves_nothing_behind(self):
         self.slow_builder()
         stopped = self.start("one")

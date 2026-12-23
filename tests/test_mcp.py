@@ -210,7 +210,7 @@ class TestRun(ServerTest):
         for command, more, why in (
                 ("word-hint Cote d'Azur", {}, "double quotes"),
                 ("word-hint pan", {"cwd": "/tmp"}, "cwd"),
-                ("word-hint " + "x" * 200_000, {}, "too long"),
+                ("word-hint " + "x" * 3_000_000, {}, "too long"),  # else a minute of splitting
                 ("word-hint a\0b", {}, "null byte"), ("word-hint \ud800", {}, "surrogates")):
             result = self.client.call("run", command=command, **more)
             self.assertTrue(result["isError"], why)

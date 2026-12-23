@@ -891,6 +891,8 @@ class TestLocateCommand(RunCase):
             status, sizes, text = self.looked_at(*photos)
             self.assertEqual((status, sizes), (0, shown))
             self.assertIn("LEAD: Fortville, Germany", text)
+            with open(re.search(r"page: (.+)", text)[1], encoding="utf-8") as page:
+                self.assertEqual(page.read().count('<img alt="photo '), len(shown))
         status, sizes, text = self.looked_at(self.panorama(), self.panorama(), self.image)
         self.assertEqual((status, sizes), (1, []))
         self.assertIn("at most 8 pictures", text)

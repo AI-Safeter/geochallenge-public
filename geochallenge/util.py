@@ -454,8 +454,7 @@ def readable(path):
             head = handle.read(256)
     except OSError:  # the command says so
         return path
-    brands = head[8:int.from_bytes(head[:4], "big")]
-    if head[4:8] != b"ftyp" or brands[:4] not in HEIC or b"avif" in brands or b"avis" in brands:
+    if head[4:8] != b"ftyp" or head[8:12] not in HEIC or b"avif" in head or b"avis" in head:
         return path
     if _cut_off(path):
         raise ValueError(f"{path} is cut off: copy it once more")
