@@ -120,7 +120,8 @@ def _words(name, given, options):
                              "it; under WSL C:\\ is /mnt/c/)")
     unknown = ", ".join(sorted(set(given) - {"photos", "hint", "quick"}))
     if unknown or not isinstance(quick, bool) or not isinstance(hint, (str, type(None))):
-        raise ValueError(f"unknown: {unknown}" if unknown else "hint is a text, quick true or false")
+        raise ValueError(f"unknown: {unknown}" if unknown else
+                         "hint is a text, quick true or false")
     return ["locate", *photos, *(["--quick"] if quick else []),
             *([f"--hint={hint}"] if hint else []), *options]
 

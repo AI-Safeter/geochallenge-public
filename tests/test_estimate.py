@@ -859,7 +859,8 @@ class TestLocateCommand(RunCase):
         eyes = Model(FORTVILLE_LOOK)
         with mock.patch("geochallenge.agent.make_llm", return_value=eyes), \
                 mock.patch.dict(os.environ, {"GEOCHALLENGE_CACHE": self.tmp}), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
             cli.main(["locate", self.image, "--quick", "--hint", "near Kelmora"])
         self.assertIn("near Kelmora", eyes.calls[0]["messages"][-1]["content"])
 

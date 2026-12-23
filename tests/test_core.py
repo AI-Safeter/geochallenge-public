@@ -1,10 +1,12 @@
 import importlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import tokenize
 import unittest
 from datetime import datetime
 from unittest import mock
@@ -104,6 +106,37 @@ class TestCacheRoots(unittest.TestCase):
         cache = os.path.join(PROJECT_ROOT, ".cache") + os.sep
         for path in (crestline.MAPS, crestline.XDG, crestline.HF):
             self.assertTrue(path.startswith(cache), path)
+
+
+class TestOldestPython(unittest.TestCase):
+    """The package promises Python 3.10. There an f-string ends at the next quote of its own kind,
+    also inside its braces, and the braces hold no backslash; from 3.12 on nobody notices."""
+
+    @staticmethod
+    def newer(text):
+        """The lines where a string inside an f-string needs Python 3.12."""
+        inside, lines = [], []
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            kind = tokenize.tok_name[token.type]
+            if kind in ("STRING", "FSTRING_START"):
+                quote = re.search("'''|\"\"\"|'|\"", token.string)[0]
+                if quote in inside or inside and "\\" in token.string:
+                    lines.append(token.start[0])
+            if kind == "FSTRING_START":
+                inside.append(quote)
+            elif kind == "FSTRING_END":
+                inside.pop()
+        return lines
+
+    @unittest.skipIf(sys.version_info < (3, 12), "this Python itself refuses such a file")
+    def test_no_f_string_needs_a_newer_one(self):
+        self.assertEqual(self.newer("""x = f"{a["b"]}"\ny = f'{"\\n".join(c)}'\n"""), [1, 2])
+        self.assertEqual(self.newer("""x = f"{a['b']}"\ny = f'''{a['b']}'''\n"""), [])
+        for root, _folders, names in os.walk(os.path.join(PROJECT_ROOT, "geochallenge")):
+            for name in names:
+                if name.endswith(".py"):
+                    with open(os.path.join(root, name), encoding="utf-8") as handle:
+                        self.assertEqual(self.newer(handle.read()), [], os.path.join(root, name))
 
 
 class TestThreadCap(unittest.TestCase):

@@ -252,8 +252,8 @@ def _next_line(entries, box, image, out):
     for entry in reversed(entries):
         if _words(entry)[:1] != ["scan"] or not isinstance(entry.get("result"), dict):
             continue
-        tiles = [tile for tile in entry["result"].get("tiles") or []
-                 if isinstance(tile, dict) and tile.get("top") is not None and _box(tile.get("bbox"))]
+        tiles = [tile for tile in entry["result"].get("tiles") or [] if isinstance(tile, dict)
+                 and tile.get("top") is not None and _box(tile.get("bbox"))]
         if box not in {_box(tile["bbox"]) for tile in tiles}:
             continue
         for tile in tiles:

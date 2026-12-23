@@ -143,7 +143,8 @@ class TestLocateWritesThem(unittest.TestCase):
             os.makedirs(out)
             for options in ([], ["--json"]):
                 printed = io.StringIO()
-                with mock.patch.object(cli, "cmd_agent", return_value=({**LEAD, "out": out}, None)), \
+                run = ({**LEAD, "out": out}, None)
+                with mock.patch.object(cli, "cmd_agent", return_value=run), \
                         contextlib.redirect_stdout(printed):
                     self.assertEqual(cli.main(["locate", photo, "--out", out, *options]), 0)
                 if options:

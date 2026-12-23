@@ -137,7 +137,8 @@ def _links(point):
     lat, lon = point.split(",")
     return {"Google Maps": f"https://www.google.com/maps/search/?api=1&query={point}",
             "Street View": "https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=" + point,
-            "OpenStreetMap": f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=14/{lat}/{lon}"}
+            "OpenStreetMap": f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}"
+                             f"#map=14/{lat}/{lon}"}
 
 
 def page(final):
@@ -171,11 +172,13 @@ def page(final):
             [f"Still missing: {told['missing']}"] if told["missing"] else []) + told["problems"])
         + "</section>"] if basis else []
     if told["places"]:
-        notes.append("<section><h2>Places the model named</h2><ul class=\"places\">" + "".join(
-            f'<li><a href="{text(_links(f"{item["lat"]:.6f},{item["lon"]:.6f}")["OpenStreetMap"])}">'
-            f'{text(item["name"])}</a> {item["p"]:.0%}<div class="share"><span style="width:'
-            f'{100 * item["p"]:.0f}%"></span></div></li>' for item in told["places"][:LISTED + 1])
-            + "</ul></section>")
+        def line(item):
+            link = _links(f"{item['lat']:.6f},{item['lon']:.6f}")["OpenStreetMap"]
+            return (f'<li><a href="{text(link)}">{text(item["name"])}</a> {item["p"]:.0%}'
+                    f'<div class="share"><span style="width:{100 * item["p"]:.0f}%"></span></div>'
+                    "</li>")
+        notes.append('<section><h2>Places the model named</h2><ul class="places">'
+                     + "".join(map(line, told["places"][:LISTED + 1])) + "</ul></section>")
     if told["clues"]:
         notes.append("<section><h2>What the model says it saw</h2><p class=\"aside\">Its own "
                      "words, not checked by anything.</p><ul>" + "".join(

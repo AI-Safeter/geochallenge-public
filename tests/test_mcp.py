@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from geochallenge import cli, mcp
+from geochallenge.util import PROJECT_ROOT
 
 META = "io.modelcontextprotocol/"
 MODERN = {META + "protocolVersion": "2026-07-28", META + "clientCapabilities": {}}
@@ -94,7 +95,8 @@ class TestProtocol(ServerTest):
         self.assertEqual(result["_meta"][META + "serverInfo"]["name"], "geochallenge")
         self.assertIn("still open", result["instructions"])  # no help in a running game round
         self.assertLess(len(result["instructions"]), 2000)  # some clients cut there
-        for params, code in (({"_meta": {**MODERN, META + "protocolVersion": "1900-01-01"}}, -32022),
+        old = {**MODERN, META + "protocolVersion": "1900-01-01"}
+        for params, code in (({"_meta": old}, -32022),
                              ({"_meta": {META + "protocolVersion": "2026-07-28"}}, -32602)):
             self.assertEqual(self.client.reply("tools/list", params)["error"]["code"], code)
         self.assertEqual(self.client.reply("tools/list", {"_meta": {
@@ -300,7 +302,7 @@ class TestCommand(unittest.TestCase):
                  {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {"_meta": MODERN}}]
         done = subprocess.run([sys.executable, "-m", "geochallenge", "mcp"], text=True, timeout=60,
                               input="".join(json.dumps(line) + "\n" for line in lines),
-                              capture_output=True, cwd=os.path.dirname(os.path.dirname(cli.__file__)))
+                              capture_output=True, cwd=PROJECT_ROOT)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([json.loads(line)["id"] for line in done.stdout.splitlines()], [1, 2])
 
