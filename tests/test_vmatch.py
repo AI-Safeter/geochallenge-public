@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import random
 import tempfile
@@ -8,6 +9,7 @@ from geochallenge.clues.vmatch import match, relative_stats, verdict
 
 CACHE_TMP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                          ".cache", "tmp")
+opencv = unittest.skipUnless(importlib.util.find_spec("cv2"), "needs OpenCV")
 
 
 class TestVerdict(unittest.TestCase):
@@ -27,6 +29,7 @@ class TestVerdict(unittest.TestCase):
         self.assertGreater(zs[4], 2)  # a lone high score still stands out
 
 
+@opencv
 class TestMatch(unittest.TestCase):
     def _images(self, tmp):
         from PIL import Image
@@ -66,6 +69,7 @@ class TestMatch(unittest.TestCase):
         self.assertEqual(rows[0]["verdict"], "candidate")
 
 
+@opencv
 class TestQueryIsolation(unittest.TestCase):
     def _image(self, path, seed):
         from PIL import Image
@@ -204,6 +208,7 @@ class TestCli(unittest.TestCase):
 
 
 
+@opencv
 class TestDegenerateFits(unittest.TestCase):
     """OpenCV 5 USAC raises on degenerate point sets; the fits must return (None, None)."""
 
