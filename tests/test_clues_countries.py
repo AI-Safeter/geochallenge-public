@@ -219,7 +219,13 @@ class TestClueTables(unittest.TestCase):
         self.assertEqual(key("LV", "LV-1001"), "4|100")  # what a country writes in front
         self.assertEqual(countries.POSTCODE_FRONT, {"LV": "LV"})  # the one front dropped
         self.assertEqual(key("DE", "LV1001"), "6|LV1")  # only where the country writes it
-        self.assertEqual(key("AR", "A4123XAB"), "8|A41")  # the letter there is the province
+        # a longer written form of a listed code is that code: ZIP+4. A lettered Argentine
+        # code is not its digits (the letter is the province), nor an old Armenian code a new
+        for code, written, part in (("US", "80301-1234", "5|803"), ("PR", "00601 1234", "5|006"),
+                                    ("AR", "A4123XAB", "8|A41"), ("AR", "4123XAB", "7|412"),
+                                    ("AR", "4123", "4|412"), ("AM", "375010", "6|375"),
+                                    ("DE", "803011234", "9|803"), ("US", "8030112", "7|803")):
+            self.assertEqual(key(code, written), part, written)
 
     def test_a_table_of_odd_shapes_gives_no_region_and_no_crash(self):
         for odd in ([], None, "text", {"DE|5|803": "not a row"}, {"DE|5|803": ["Oakford"]},
@@ -265,13 +271,17 @@ class TestClueTables(unittest.TestCase):
                 ("AZ", "1000", "AZ|4|100"), ("DE", "80331", "DE|5|803"),
                 ("CA", "K1A 0B6", "CA|K1A"), ("NL", "1012 AB", "NL|101"),
                 ("JP", "154-0023", "JP|7|154"), ("PT", "2725-079", "PT|7|272"),
-                ("SE", "114 55", "SE|5|114"), ("LV", "LV-1001", "LV|4|100")):
+                ("SE", "114 55", "SE|5|114"), ("LV", "LV-1001", "LV|4|100"),
+                ("US", "80301-1234", "US|5|803"), ("PR", "00901-1234", "PR|5|009")):
             fits, _matched = countries.country_set("postcode", written)
             self.assertIn(code, fits, written)
             self.assertIn(key, shipped, written)
             self.assertEqual(countries.postcode_region(code, written), shipped[key], written)
         # a code of another length than the listed ones of its country finds no row
-        for code, written in (("CR", "2010"), ("AM", "370010"), ("PY", "1209")):
+        # nor does the code of a territory with a country code of its own, read as its
+        # mother country's
+        for code, written in (("CR", "2010"), ("AM", "370010"), ("PY", "1209"),
+                              ("US", "96910"), ("US", "96960"), ("AR", "B8000ABC")):
             fits, _matched = countries.country_set("postcode", written)
             self.assertIn(code, fits, written)
             self.assertIsNone(countries.postcode_region(code, written), written)

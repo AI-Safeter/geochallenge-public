@@ -545,6 +545,8 @@ POSTCODE_FRONT = {"LV": "LV"}
 # what only the list writes in front of a code: the country's own format has none
 LISTED_FRONT = {"AZ": "AZ", "HT": "HT", "MD": "MD", "LU": "L"}
 POSTCODE_FIRST_PART = {"GB": 0, "CA": 3, "IE": 3, "MT": 3, "NL": 3}
+POSTCODE_LISTED = dict.fromkeys(("US", "PR", "GU", "VI", "AS", "MP", "MH", "FM", "PW"),
+                                r"(\d{5})\d{4}")
 
 
 def postcode_key(code, written):
@@ -554,6 +556,9 @@ def postcode_key(code, written):
     text = re.sub(r"[\s-]+", "", text).upper()
     if text.startswith(POSTCODE_FRONT.get(code, "\0")):
         text = text[len(POSTCODE_FRONT[code]):]
+    longer = re.fullmatch(POSTCODE_LISTED.get(code, "(?!)"), text)
+    if longer:
+        text = longer.group(1)
     if code in POSTCODE_FIRST_PART:
         return text[:POSTCODE_FIRST_PART[code] or -3]
     return f"{len(text)}|{text[:3]}"
@@ -588,7 +593,8 @@ def postcode_region_table(raw, formats, least=28000, least_countries=78):
     is not the one code that more of the country's lines with that unit name carry than any
     other (a part that became a unit of its own under the old name; no code agrees with any,
     two codes as often as each other with none). The islands with country codes
-    of their own that the list files under GB too make no GB row. ``formats`` = {country: pattern of
+    of their own that the list files under GB too make no GB row, nor those it files under
+    US as a state "MH" a US row. ``formats`` = {country: pattern of
     its codes}, as `postcode.json` has them: only codes a written code can stand for make
     rows (`_listed_key`). No place names below the unit and no coordinates. What is plainly
     not the whole file (no zip, the list missing, packed in another way than stored or
@@ -618,8 +624,9 @@ def postcode_region_table(raw, formats, least=28000, least_countries=78):
                         codes.setdefault((country, unit[0]), collections.Counter())[unit[1]] += 1
                     part = _listed_key(country, code, formats[country]) \
                         if country in formats else None
-                    if part is not None and not (country == "GB"
-                                                 and code.startswith(("GY", "JE", "IM"))):
+                    if part is not None and not (
+                            country == "GB" and code.startswith(("GY", "JE", "IM"))
+                            or (country, unit[1]) == ("US", "MH")):
                         places.setdefault(f"{country}|{part}", {}).setdefault(
                             code, collections.Counter())[unit] += 1
     except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:

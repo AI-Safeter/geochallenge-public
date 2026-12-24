@@ -37,6 +37,11 @@ POSTCODE_REGIONS_NOTE = (
     "country is right: a territory with a country code of its own is another country")
 # a front that would use up the beginning of a code (any other stays in the key)
 POSTCODE_FRONT = {"LV": "LV"}
+# a longer written form of a code: the part the list holds (the ZIP of a ZIP+4). Not the
+# digits of a lettered Argentine code: its letter names the province, and the row of the
+# digits' beginning names another one for one such code in eleven
+POSTCODE_LISTED = dict.fromkeys(("US", "PR", "GU", "VI", "AS", "MP", "MH", "FM", "PW"),
+                                r"(\d{5})\d{4}")
 # countries of which the list holds only the first part of a code: so many characters of
 # it are the key, 0 = the whole part before the last three characters (W2 of W2 1JU)
 POSTCODE_FIRST_PART = {"GB": 0, "CA": 3, "IE": 3, "MT": 3, "NL": 3}
@@ -57,7 +62,8 @@ def table(name):
 def postcode_key(code, written):
     """A postcode as data/clues/postcode_region.json keys it: its length and first three
     characters ("5|803"), counted without spaces, dashes and what the country writes in
-    front (LV-), in capitals, digits of any script as 0-9. A code of another length than the listed
+    front (LV-), in capitals, digits of any script as 0-9. A longer written form of a listed
+    code is that code (POSTCODE_LISTED); any other code of another length than the listed
     ones of its country is another numbering and finds no row. Of a country whose list
     holds only the first part of a code (POSTCODE_FIRST_PART), that part is the key ("W2").
     tools/build_clue_tables.py cuts the same way (a test holds the two together)."""
@@ -66,6 +72,9 @@ def postcode_key(code, written):
     text = re.sub(r"[\s-]+", "", text).upper()
     if text.startswith(POSTCODE_FRONT.get(code, "\0")):
         text = text[len(POSTCODE_FRONT[code]):]
+    longer = re.fullmatch(POSTCODE_LISTED.get(code, "(?!)"), text)
+    if longer:
+        text = longer.group(1)
     if code in POSTCODE_FIRST_PART:
         return text[:POSTCODE_FIRST_PART[code] or -3]
     return f"{len(text)}|{text[:3]}"

@@ -196,7 +196,8 @@ class TestPostcodeRegionBuilder(unittest.TestCase):
                "AZ": r"\d{4}", "HT": r"\d{4}", "MD": r"\d{4}",
                "CR": r"\d{4,5}", "GB": r"[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}",
                "NL": r"\d{4} ?[A-Z]{2}", "CA": r"[A-Z]\d[A-Z] ?\d[A-Z]\d",
-               "IN": r"\d{6}", "MT": r"[A-Z]{3} ?\d{2,4}", "XX": "(("}
+               "IN": r"\d{6}", "MT": r"[A-Z]{3} ?\d{2,4}", "XX": "((",
+               "US": r"(\d{5})(?:[ \-](\d{4}))?"}
 
     def table(self, rows, **more):
         more.setdefault("least", 1), more.setdefault("least_countries", 1)
@@ -317,9 +318,13 @@ class TestPostcodeRegionBuilder(unittest.TestCase):
                             # islands with country codes of their own, filed under GB too
                             row("GB", "gy2", "Glenmoor"), row("GB", "JE3", "Glenmoor"),
                             row("GB", "IM9", "Glenmoor"),
-                            row("MT", "IMS", "Kelmora")])  # only GB has such islands
+                            row("MT", "IMS", "Kelmora"),  # only GB has such islands
+                            # and the islands the list files under US as a state "MH"
+                            row("US", "96960", "Kelmora", "MH"),
+                            row("US", "96970", "Kelmora", "MH"),
+                            row("DE", "96960", "Kelmora", "MH")])  # a unit code like any other
         self.assertEqual(table, {"CA|K1A": ["Fortville", 1.0], "CA|T3T": ["Lindenau", 1.0],
-                                 "GB|CH6": ["Glenmoor", 1.0],
+                                 "DE|5|969": ["Kelmora", 1.0], "GB|CH6": ["Glenmoor", 1.0],
                                  "GB|CH65": ["Oakford", 1.0], "GB|W2": ["Lindenau", 1.0],
                                  "MT|IMS": ["Kelmora", 1.0], "NL|101": ["Kelmora", 1.0]})
 
@@ -335,11 +340,14 @@ class TestPostcodeRegionBuilder(unittest.TestCase):
                              (code, written))
         for code, written in (("DE", "803 31"), ("LV", "LV-1001"), ("GB", "W2 1JU"),
                               ("NL", "1012 AB"), ("AR", "C1425ABC"), ("DE", ""), ("IT", "12"),
+                              ("US", "80301-1234"), ("AM", "370010"), ("AR", "4123"),
+                              ("AR", "A4123"), ("PR", "00601 1234"), ("MH", "96960-1234"),
                               ("DE", "\u09ee\u09e6\u09e9\u09e9\u09e7"), ("LU", "L-1009")):
             self.assertEqual(self.tool.postcode_key(code, written),
                              countries.postcode_key(code, written), (code, written))
         self.assertEqual(self.tool.POSTCODE_FRONT, countries.POSTCODE_FRONT)
         self.assertEqual(self.tool.POSTCODE_FIRST_PART, countries.POSTCODE_FIRST_PART)
+        self.assertEqual(self.tool.POSTCODE_LISTED, countries.POSTCODE_LISTED)
 
     def test_one_beginning_a_line_that_json_reads_back(self):
         table = self.table([self.row("DE", "80331", "Glenmoor"),
@@ -374,7 +382,7 @@ class TestPostcodeRegionBuilder(unittest.TestCase):
         import inspect
         defaults = inspect.signature(self.tool.postcode_region_table).parameters
         self.assertEqual((defaults["least"].default, defaults["least_countries"].default),
-                         (28000, 78))  # the list of 2026: 29,645 keys, 79 countries
+                         (28000, 78))  # the list of 2026: 29,644 keys, 79 countries
         marked = b"\xef\xbb\xbf" + ("\t".join(rows[0]) + "\n").encode()
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as made:
