@@ -1,17 +1,44 @@
 import argparse
+import importlib.util
 import io
 import json
 import os
 import random
 import struct
+import sys
 import tempfile
 import unittest
+import zipfile
+from unittest import mock
 
 from PIL import Image, ImageDraw, PngImagePlugin
 
+from geochallenge import cli
+from geochallenge.agent.region import rows_from
 from geochallenge.clues import exif
-from geochallenge.clues.plate import match
+from geochallenge.clues import plate as plate_module
+from geochallenge.clues.plate import german_districts, match, region_table
 from geochallenge.clues.vocab import hint
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# a made-up table: F and FO start alike, F has two districts of one name, KÜ has an umlaut
+REGIONS = {"DE": {
+    "F": [["Fortville", "90001", "Kreisfreie Stadt"], ["Fortville", "90002", "Landkreis"]],
+    "FO": [["Oakford", "90003", "Landkreis"]],
+    "GLE": [["Glenmoor", "90004", "Landkreis"], ["Lindenau", "90005", "Kreis"]],
+    "KÜ": [["Kelmora", "90006", "Kreis"]]}}
+FORTVILLE = [{"name": "Fortville", "ars": "90001", "kind": "Kreisfreie Stadt"},
+             {"name": "Fortville", "ars": "90002", "kind": "Landkreis"}]
+OAKFORD = [{"name": "Oakford", "ars": "90003", "kind": "Landkreis"}]
+
+def _before(text):
+    """What `plate` answers without any district table: the answer of before."""
+    with mock.patch.object(plate_module, "region_table", return_value={}):
+        return _plate(text)
+
+
+def _plate(text):
+    return cli.cmd_plate(cli.build_parser().parse_args(["plate", text]))[0]
 
 
 class TestPlate(unittest.TestCase):
@@ -33,6 +60,178 @@ class TestPlate(unittest.TestCase):
     def test_peru_two_letters_four_digits(self):
         codes = [candidate["code"] for candidate in match("AB 1234")["candidates"]]
         self.assertIn("PE", codes)
+
+
+class TestGermanDistricts(unittest.TestCase):
+    def codes(self, text):
+        found = german_districts(text, REGIONS["DE"])
+        return found and [found["code"]]
+
+    def test_the_letters_before_the_first_gap_name_the_districts(self):
+        found = german_districts("F AB 1234", REGIONS["DE"])
+        self.assertEqual((found["code"], found["districts"]), ("F", FORTVILLE))
+        self.assertEqual(list(found), ["note", "code", "districts"])
+        found = german_districts("FO-A 1", REGIONS["DE"])
+        self.assertEqual((found["code"], found["districts"]), ("FO", OAKFORD))
+        self.assertIn("registered, not where the photo was taken", found["note"])
+        self.assertIn('geocode-name "NAME, Germany"', found["note"])
+
+    def test_a_dash_an_umlaut_small_letters_and_the_e_or_h_at_the_end(self):
+        for text, code in (("F-AB 1234", "F"), ("FO-A 1", "FO"), ("fo a 12", "FO"),
+                           ("KÜ-A 12", "KÜ"), ("kü a 12", "KÜ"), ("GLE X 123", "GLE"),
+                           ("F AB 123E", "F"), ("F AB 123 H", "F"), ("F-AB1234", "F"),
+                           (" F  AB 1234 ", "F"),
+                           ("KU\u0308-A 12", "KÜ"), ("ku\u0308 a 12", "KÜ")):  # U + two dots
+            self.assertEqual(self.codes(text), [code], text)
+        self.assertIsNone(self.codes("F AB 12\u0663"))  # a digit of another script
+
+    def test_only_a_german_shape_with_a_code_of_the_table(self):
+        for text in ("BSK-261", "AB 123 CD", "261 BSK", "AB12 CDE", "ZZZZ", "", "F", "F AB",
+                     "F 1234",            # no letters after the code
+                     "F ABC 123",         # three letters after the code
+                     "F AB 12345",        # five digits
+                     "F AB 0123",         # a number never starts with 0
+                     "GLE AB 1234",       # nine characters, a plate has at most eight
+                     "GLE AB 123E",
+                     "FOB-1234", "FOB 1234",  # no German plate is written like this
+                     "F AB 1234 X", "X F AB 1234",
+                     "ZZ AB 123", "ZZAB123",  # not a code of the table
+                     # no gap or dash after the code: nothing says where the code ends, and
+                     # plates of many countries are letters and digits in a row
+                     "FAB1234", "FOB1234", "FOB123", "FOBX123", "FO1234", "GLEA12", "KÜA12E"):
+            self.assertIsNone(german_districts(text, REGIONS["DE"]), text)
+        self.assertIsNone(german_districts("F AB 1234", {}))
+
+
+class TestPlateDistricts(unittest.TestCase):
+    """`districts` is the only thing a German plate adds: the rest is what it was."""
+
+    def setUp(self):
+        patcher = mock.patch.object(plate_module, "region_table", return_value=REGIONS)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_german_plate_adds_districts_and_changes_nothing_else(self):
+        for text, code in (("F AB 1234", "F"), ("KÜ-A 12", "KÜ")):
+            told, before = _plate(text), _before(text)
+            self.assertEqual(told["districts"]["code"], code, text)
+            without = {key: value for key, value in told.items() if key != "districts"}
+            self.assertEqual(without, before, text)
+            # a brain is shown the start of the answer: that start is the old answer, whole
+            self.assertTrue(json.dumps(told, ensure_ascii=False).startswith(
+                json.dumps(before, ensure_ascii=False)[:-1] + ', "districts": {"note": '), text)
+            self.assertEqual(rows_from("plate", told), rows_from("plate", before), text)
+        self.assertTrue(rows_from("plate", _plate("F AB 1234")))  # the rows are compared
+
+    def test_a_plate_of_no_german_shape_is_answered_as_before(self):
+        """Also one written without a gap, whose first letters are a code of the table: the
+        automatic run sends the plates of every country here."""
+        for text in ("FOB1234", "FOB123", "FAB12", "KÜA12E", "BSK-261", "261 BSK", "ZZZZ",
+                     "AB12 CDE"):
+            told, before = _plate(text), _before(text)
+            self.assertEqual(told, before, text)
+            self.assertEqual(list(told), list(before), text)
+            self.assertEqual(rows_from("plate", told), rows_from("plate", before), text)
+
+    def test_a_german_shape_without_a_known_code_is_answered_as_before(self):
+        self.assertEqual(_plate("ZZ AB 123"), _before("ZZ AB 123"))
+        self.assertNotIn("districts", match("F AB 1234", regions={}))
+
+
+class TestPlateRegionFile(unittest.TestCase):
+    """The shipped snapshot of the official German table."""
+
+    def test_its_shape(self):
+        codes = region_table()["DE"]
+        self.assertGreaterEqual(len(codes), 700)
+        self.assertEqual(list(codes), sorted(codes))
+        for code, rows in codes.items():
+            self.assertRegex(code, r"^[A-ZÄÖÜ]{1,3}$")
+            self.assertTrue(rows, code)
+            for row in rows:
+                self.assertEqual([type(value) for value in row], [str, str, str], code)
+                self.assertRegex(row[1], r"^\d{5}(\d{7})?$")   # the district key, no point
+            self.assertEqual(len({(row[0], row[2]) for row in rows}), len(rows), code)
+
+    def test_one_code_a_line(self):
+        with open(os.path.join(ROOT, "data", "clues", "plate_region.json"),
+                  encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+        self.assertEqual(len(lines), len(region_table()["DE"]) + 2)
+
+    def test_a_code_of_several_districts_returns_them_all(self):
+        codes = region_table()["DE"]
+        shared = next(code for code, rows in codes.items() if len(rows) > 1)
+        found = german_districts(f"{shared} A 1", codes)
+        self.assertEqual(found["code"], shared)
+        self.assertGreater(len(found["districts"]), 1)
+        self.assertEqual(len(_plate(f"{shared} A 1")["districts"]["districts"]),
+                         len(codes[shared]))
+
+    def test_no_code_of_it_is_read_out_of_a_text_without_a_gap(self):
+        for code in region_table()["DE"]:
+            for text in (f"{code}A1", f"{code}AB123", f"{code}A 123", f"{code}-123"):
+                self.assertNotIn("districts", match(text), text)
+
+
+class TestPlateRegionBuilder(unittest.TestCase):
+    """tools/build_clue_tables.py reads the official zip; here a made-up one."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "build_clue_tables", os.path.join(ROOT, "tools", "build_clue_tables.py"))
+        cls.tool = importlib.util.module_from_spec(spec)
+        # on import the tool makes its cache folders and puts .cache/pylib first on sys.path
+        with mock.patch.object(sys, "path", list(sys.path)), mock.patch("os.makedirs"):
+            spec.loader.exec_module(cls.tool)
+
+    def archive(self, rows, state="2022-11\n\nKFZ-Kennzeichen 11.01.2022\n",
+                head="DEBKGID;NNID;NAME;ARS;OBA;KFZ;GEOLA;GEOBR"):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as made:
+            made.writestr("kfz250.utm32s.csv/kfz250/KFZ250.csv",
+                          ("\ufeff" + "\n".join([head] + rows) + "\n").encode("utf-8"))
+            made.writestr("kfz250.utm32s.csv/aktualitaet.txt", state)
+        return buffer.getvalue()
+
+    ROWS = ["X1;1;Fortville;90002;AX_KreisRegion (Landkreis);F  FO;1;2",
+            "X2;2;Fortville;90001;AX_KreisRegion (Kreisfreie Stadt);F;1;2",
+            "X3;3;Kelmora;900060000000;AX_Gemeinde;KÜ;1;2"]
+
+    def test_codes_with_all_their_districts_and_no_point(self):
+        table, state = self.tool.plate_region_table(self.archive(self.ROWS), least=3)
+        self.assertEqual(table, {
+            "F": [["Fortville", "90001", "Kreisfreie Stadt"], ["Fortville", "90002", "Landkreis"]],
+            "FO": [["Fortville", "90002", "Landkreis"]],
+            "KÜ": [["Kelmora", "900060000000", "Gemeinde"]]})
+        self.assertEqual(state, "11.01.2022")
+
+    def test_what_is_no_zip_or_holds_too_large_a_file_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.tool.plate_region_table(b"<html>not found</html>")
+        with mock.patch.object(self.tool, "ZIP_MEMBER_MAX", 40), self.assertRaises(ValueError):
+            self.tool.plate_region_table(self.archive(self.ROWS), least=3)
+
+    def test_one_code_a_line_that_json_reads_back(self):
+        table, _ = self.tool.plate_region_table(self.archive(self.ROWS), least=3)
+        text = self.tool.plate_region_text({"DE": table})
+        self.assertEqual(json.loads(text), {"DE": table})
+        self.assertEqual(text.splitlines()[1],
+                         '"F": [["Fortville", "90001", "Kreisfreie Stadt"], '
+                         '["Fortville", "90002", "Landkreis"]],')
+        self.assertEqual(len(text.splitlines()), 5)
+
+    def test_a_file_that_is_not_the_table_is_refused(self):
+        for raw, told in (
+                (self.archive(self.ROWS), "3 codes"),                      # too few: cut short
+                (self.archive(self.ROWS, head="A;B;NAME;ARS;OBA;CODE;G;H"), "KFZ"),
+                (self.archive(self.ROWS, state="2022-11\n"), "aktualitaet"),
+                (self.archive(self.ROWS + ["X4;4;Oakford;90003;AX_Gemeinde;F1;1;2"]), "F1"),
+                (self.archive(self.ROWS + ["X4;4;;90003;AX_Gemeinde;GL;1;2"]), "GL")):
+            with self.assertRaises(ValueError) as caught:
+                self.tool.plate_region_table(raw, **({"least": 3} if told != "3 codes" else {}))
+            self.assertIn(told, str(caught.exception))
 
 
 class TestVocab(unittest.TestCase):

@@ -1251,10 +1251,13 @@ def cmd_plate(args):
     from .clues.countries import clues_to_countries, plate_countries
     from .clues.plate import match
     result = match(args.plate)
+    districts = result.pop("districts", None)
     result["clue_ranking"] = clues_to_countries(
         [["plate_format", args.plate]])["ranking"][:5]
     result["covers"] += (f". `clue_ranking`: only {', '.join(plate_countries())}, by the usual "
                          "format as it is written, with its spaces and dashes")
+    if districts:   # last: what a brain is shown of the older keys stays as it was, to the letter
+        result["districts"] = districts
     return result, None
 
 

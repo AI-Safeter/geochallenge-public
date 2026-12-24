@@ -2,8 +2,18 @@
 
 Formats are approximate folklore-style OSINT heuristics, not legal advice:
 a plate that fits a pattern is a hint, never proof.
+
+A German plate begins with the code of the district that registered the car: `districts`
+names it from data/clues/plate_region.json (a snapshot of the official table KFZ250, built by
+tools/build_clue_tables.py). That is where the car is from, not where the photo was taken, and
+it never enters `candidates`.
 """
+import json
+import os
 import re
+import unicodedata
+
+from ..util import DATA_ROOT
 
 FORMATS = [
     {"country": "Colombia", "code": "CO", "pattern": r"^[A-Z]{3}\d{3}$",
@@ -26,8 +36,48 @@ FORMATS = [
      "notes": "ABC 1234"},
 ]
 
+# district code, gap or dash, 1-2 letters, number without a leading 0, E (electric) or H (historic)
+_GERMAN = re.compile(r"([A-ZÄÖÜ]{1,3})(?:\s*-\s*|\s+)([A-Z]{1,2})\s*([1-9][0-9]{0,3})\s*([EH]?)")
+GERMAN_LENGTH = 8   # the most characters of a German plate, E or H counted
+_REGIONS = []
 
-def match(plate):
+
+def region_table():
+    """{"DE": {code: [[district, district key ARS, kind], ...]}}; {} when the file is missing."""
+    if not _REGIONS:
+        try:
+            with open(os.path.join(DATA_ROOT, "clues", "plate_region.json"),
+                      encoding="utf-8") as handle:
+                table = json.load(handle)
+        except (OSError, ValueError):
+            table = {}
+        _REGIONS.append(table if isinstance(table, dict) else {})
+    return _REGIONS[0]
+
+
+def german_districts(plate, codes):
+    """The districts behind the code of a German plate AS WRITTEN, or None.
+
+    ``codes`` is the German part of :func:`region_table`. The gap or dash after the first
+    letters ends the code ("F AB 1234" is F). Written without one ("FAB1234") nothing says
+    where the code ends, and plates of many countries are letters and digits in a row: None.
+    """
+    # NFC: an umlaut may come as the letter and two dots apart
+    written = _GERMAN.fullmatch(unicodedata.normalize("NFC", plate or "").strip().upper())
+    if not written or len("".join(written.groups())) > GERMAN_LENGTH:
+        return None
+    code = written.group(1)
+    if not codes.get(code):
+        return None
+    # the note first: a long answer is cut at its end when a brain is shown it
+    return {"note": "if the plate is German, the code names the district where the car was "
+                    "registered, not where the photo was taken; `geocode-name \"NAME, "
+                    "Germany\"` gives a district's point",
+            "code": code,
+            "districts": [dict(zip(("name", "ars", "kind"), row)) for row in codes[code]]}
+
+
+def match(plate, regions=None):
     normalized = re.sub(r"[^A-Z0-9]", "", plate.upper())
     candidates = []
     for fmt in FORMATS:
@@ -41,4 +91,8 @@ def match(plate):
            "disclaimer": "format heuristics only: confirm with other clues"}
     if not candidates:
         out["note"] = "none of the formats behind `candidates` fits"
+    regions = region_table() if regions is None else regions
+    districts = german_districts(plate, regions.get("DE") or {})
+    if districts:   # never a candidate: the consensus would count a car's home as a place
+        out["districts"] = districts
     return out

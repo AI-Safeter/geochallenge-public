@@ -5,7 +5,10 @@ User-Agent) and cached in .cache/clue_sources; the tables are pure data and
 the licences/source URLs are written to data/clues/SOURCES.md.
 
 Run: python tools/build_clue_tables.py [table ...]
+     python tools/build_clue_tables.py plate_region=kfz250.utm32s.csv.zip   (a file you have)
 """
+import csv
+import io
 import json
 import os
 import re
@@ -13,6 +16,7 @@ import sys
 import time
 import unicodedata
 import urllib.request
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data", "clues")
@@ -466,6 +470,90 @@ def build_demonyms():
           "mledoze/countries demonyms", "ODbL-1.0")
 
 
+# Germany's federal mapping agency withdraws the product on 31.03.2027: data/clues keeps the
+# snapshot, and a build without a file of your own fails from then on (the snapshot stays)
+KFZ250_URL = ("https://daten.gdz.bkg.bund.de/produkte/sonstige/kfz250/aktuell/"
+              "kfz250.utm32s.csv.zip")
+KFZ250_LICENCE = ("Datenlizenz Deutschland - Namensnennung - Version 2.0 "
+                  "(http://www.govdata.de/dl-de/by-2-0), credit in NOTICE")
+
+
+ZIP_MEMBER_MAX = 5_000_000  # bytes a file of the zip may unpack to: the table is 100 kB
+
+
+def _zip_member(archive, basename):
+    names = [name for name in archive.namelist()
+             if os.path.basename(name).lower() == basename.lower()]
+    if len(names) != 1:
+        raise ValueError(f"{basename}: {len(names)} files of that name in the zip")
+    if archive.getinfo(names[0]).file_size > ZIP_MEMBER_MAX:
+        raise ValueError(f"{basename}: too large to be the table")
+    return archive.read(names[0])
+
+
+def plate_region_table(raw, least=700):
+    """(code -> [[district, district key ARS, kind], ...], state date) from the bytes of
+    the KFZ250 zip. No coordinates: `geocode-name` gives the point at run time. Anything
+    that is not the whole table (a column missing, fewer than ``least`` codes) is a ValueError,
+    so that a bad download never replaces the snapshot."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"not the KFZ250 zip: {exc}") from None
+    with archive:
+        rows = list(csv.DictReader(io.StringIO(
+            _zip_member(archive, "KFZ250.csv").decode("utf-8-sig")), delimiter=";"))
+        state = re.search(r"KFZ-Kennzeichen\s+(\d\d\.\d\d\.\d{4})",
+                          _zip_member(archive, "aktualitaet.txt").decode("utf-8-sig"))
+    if not state:
+        raise ValueError("aktualitaet.txt: no state date of the KFZ-Kennzeichen")
+    table = {}
+    for number, row in enumerate(rows, 2):
+        missing = [key for key in ("NAME", "ARS", "OBA", "KFZ") if not (row.get(key) or "").strip()]
+        if missing:
+            raise ValueError(f"KFZ250.csv line {number}: no {', '.join(missing)}"
+                             f" ({row.get('KFZ') or row.get('NAME') or 'empty'})")
+        kind = re.search(r"\(([^)]+)\)", row["OBA"])   # "AX_KreisRegion (Landkreis)"
+        kind = kind.group(1) if kind else row["OBA"].strip().removeprefix("AX_")
+        for code in row["KFZ"].split():
+            if not re.fullmatch(r"[A-ZÄÖÜ]{1,3}", code):
+                raise ValueError(f"KFZ250.csv line {number}: {code!r} is no plate code")
+            table.setdefault(code, []).append([row["NAME"].strip(), row["ARS"].strip(), kind])
+    if len(table) < least:
+        raise ValueError(f"KFZ250.csv: {len(table)} codes, at least {least} expected")
+    return {code: sorted(table[code]) for code in sorted(table)}, state.group(1)
+
+
+def plate_region_text(regions):
+    """One code a line, so that a later state of the table shows as a readable diff."""
+    countries = []
+    for country, codes in regions.items():
+        lines = [f"{json.dumps(code, ensure_ascii=False)}: "
+                 f"{json.dumps(rows, ensure_ascii=False)}" for code, rows in codes.items()]
+        countries.append(json.dumps(country) + ": {\n" + ",\n".join(lines) + "\n}")
+    return "{" + ", ".join(countries) + "}\n"
+
+
+def build_plate_region(path=None):
+    if path:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    else:
+        raw = fetch(KFZ250_URL, name="kfz250.utm32s.csv.zip")
+    table, state = plate_region_table(raw)
+    name = "plate_region.json"
+    with open(os.path.join(DATA, name), "w", encoding="utf-8") as handle:
+        handle.write(plate_region_text({"DE": table}))
+    print(f"{name}: {len(table)} codes, state {state}", flush=True)
+    SOURCES[name] = {
+        "source": "German plate code -> [district, official district key ARS, kind], "
+                  f"{len(table)} codes as of {state}, from the table KFZ250 of the "
+                  "Bundesamt für Kartographie und Geodäsie (data: Kraftfahrt-Bundesamt; "
+                  "withdrawn on 31.03.2027, hence the snapshot); coordinates and outlines "
+                  "left out. Read by `clues/plate.py`",
+        "licence": KFZ250_LICENCE}
+
+
 BUILDERS = {
     "phone": build_phone, "letters": build_letters, "language": build_language,
     "domain": build_domain, "street_words": build_street_words,
@@ -473,19 +561,20 @@ BUILDERS = {
     "road_refs": build_road_refs, "currency": build_currency,
     "guidebook": build_guidebook, "image_clue": build_image_clue,
     "driving_side": build_driving_side,
-    "demonyms": build_demonyms,
+    "demonyms": build_demonyms, "plate_region": build_plate_region,
 }
 
 
 def main(argv):
     wanted = argv or list(BUILDERS)
-    for name in wanted:
+    for wanted_table in wanted:
+        name, _, source_file = wanted_table.partition("=")   # plate_region=FILE
         builder = BUILDERS.get(name)
         if builder is None:
             print("unknown table:", name)
             continue
         try:
-            builder()
+            builder(*([source_file] if source_file else []))
         except Exception as exc:  # one dead source must not kill the rest
             print(name, "failed:", type(exc).__name__, exc, flush=True)
     _update_sources(os.path.join(DATA, "SOURCES.md"))
