@@ -15,8 +15,17 @@ For people and for AI agents.
 >
 > Blind test on 1,100 new photos, each scored once (2026-12-23). Scores are shares of the top
 > GeoGuessr score; the typical miss is the median distance. **It is for Street View pictures only
-> and not released yet.** The version you can install scores the same as plain Sonnet (0.902 against
-> 0.905 on 700 photos). [How it works, and all results](docs/results.md)
+> and not released yet.** The version you can install scores the same as plain Sonnet on average
+> (0.902 against 0.905 on 700 photos). [How it works, and all results](docs/results.md)
+>
+> **The exact spot.** On a computer with an NVIDIA GPU the version you can install also searches
+> for the very panorama when its first look is sure (121 of 600 Street View photos, one in
+> five). In a separate blind test (2026-12-24: 25 such photos the panorama search had never run
+> on, each run once, on an RTX 4060 with 8 GB and one memory setting lowered) its answer was
+> within 100 m of the place for **14 of 25**, plain Sonnet's for 1 of 25, and all 12 answers it
+> called CONFIRMED were within 16 m. These are pictures of Street View itself; on photos from
+> other cameras it has found nothing yet. A photo takes about 15 minutes.
+> [What that covers and what it does not](docs/results.md#the-exact-spot)
 
 ## Quick start
 

@@ -22,7 +22,7 @@ then report a partial result rather than nothing.
 | `GEOCHAL_GPU_LOCK_WAIT_SMALL` | `20` | the same for StreetCLIP, which runs in seconds on the CPU (capped at 300) |
 | `GEOCHAL_GPU_LOCK_DIR` | `.cache/locks` | lock directory. Locks only exclude each other within one directory, so point every checkout or cache root (`GEOCHALLENGE_CACHE`) that shares a GPU at the same directory |
 | `GEOCHAL_GPU_LOCK` | on | `0` turns the lock off; each run then relies on the memory check alone |
-| `GEOCHAL_GPU_MIN_FREE_GB` | `8` | free memory the matcher needs on a GPU, checked under the lock. Set it to `6` on an 8 GB card |
+| `GEOCHAL_GPU_MIN_FREE_GB` | `8` | free memory the matcher needs on a GPU, checked under the lock. Set it to `6` on an 8 GB card, or lower when part of the card is already in use: the [exact-spot test](results.md#the-exact-spot) ran with `4.98` |
 | `GEOCHAL_AUX_GPU` | unset | `CUDA_VISIBLE_DEVICES` for Crestline (a spare GPU on a shared server); its lock follows that GPU |
 
 Lock files are named after the `CUDA_VISIBLE_DEVICES` entry (or the device index

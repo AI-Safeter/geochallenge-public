@@ -80,9 +80,72 @@ about it several times.
 ## The exact spot
 
 `locate` searches for the exact panorama by itself only on a computer with an NVIDIA GPU, and only
-when the look is sure, a radius of 60 km or less: that was 27 of the 300 street photos above and
-64 of the 100 Commons photos.
-**How often the search then finds the place on new photos has not been measured.**
+when the look is sure, a radius of 60 km or less: that was 27 of the 300 street photos and 64 of
+the 100 Commons photos of the second test above, and 121 of the 600 Street View photos of the
+third.
+
+### On new photos (blind test, 2026-12-24)
+
+Among the 600 Street View photos of the third test above (GeoGuessr frames and random Street
+View points) the look was sure for 121. A fixed seed drew 40 of them, and the first 25, in the
+drawn order, were run once with `locate` as published that day (commit 0fe8226): the look, text
+reading, a country model, reverse image search, map lookups, the panorama search and, where
+that confirmed nothing, an agent's further tool use (tile ranking, Street View views, user
+photospheres), with Google Lens off. The looks of these photos and plain Sonnet's answers are
+those of the third test; no version of the panorama search had run on the photos, and nothing
+in it was tuned on them. The two pass marks were
+written down before the first photo: within 100 m more often than plain Sonnet (exact McNemar
+test, p < .05), and no answer called CONFIRMED more than 1 km off. Both were passed. (The plan
+first said all 40 and p < .01; both were changed before the first photo. The 25 photos also
+pass p < .01; the other 15 were not run.)
+
+The computer was an RTX 4060 with 8 GB, of which 1.5 to 2.5 GB were already in use. So the runs
+had `GEOCHAL_GPU_MIN_FREE_GB=4.98` (default 8): with the default, and for the earlier photos
+also with the 6 this documentation advised, the search would have gone to the CPU. Everything
+else was a default.
+
+| the answer is | `locate` | plain Sonnet |
+|---|---|---|
+| within 100 m | **14 of 25** | 1 of 25 |
+| within 1 km | 15 | 10 |
+| within 25 km | 24 | 23 |
+| median distance | 16 m | 2.2 km |
+
+- Within 100 m only `locate` was right on 14 photos and only plain Sonnet on 1 (p = 0.001). The
+  gain within 1 km may be chance (p = 0.125).
+- **CONFIRMED: 12 photos, all within 16 m.** LEAD: 13 photos, of which 2 within 100 m, 3 within
+  1 km and 12 within 25 km. A LEAD is not shown to be better than plain Sonnet: it was nearer
+  on 8 of the 13 and farther off on 5, once 4.2 km against 90 m, and each had 3 of the 13
+  within 1 km (2 of them the same photos).
+- **Where the 14 came from.** 13 are the point the panorama search gave: the 12 CONFIRMED and
+  one match it could not confirm, 5 m off. The search's only other unconfirmed match was the
+  one 4.2 km off. The 14th, 30 m off, was the agent's own work: a name read in the photo, looked
+  up on the map, and Street View views compared by eye. No answer cites a result of reverse
+  image search (22 of its 25 runs found no picture of the same place; three reports are cut
+  short in the log).
+- GeoGuessr frames: 11 of 16 within 100 m. Random Street View points: 3 of 9 (too few to
+  tell the two apart).
+- A photo took about 15 minutes (median 907 s) and some 6,500 small Street View views (3,000
+  to 12,400). Plain Sonnet answers in seconds.
+
+What this does not say:
+
+- **Four photos in five.** Where the look is not sure, the search does not start by itself, and
+  nothing was measured there.
+- **Photos of other cameras.** The 25 are pictures of Street View itself, and the search finds
+  the panorama a picture was cut from. A photo from your own camera has no such twin (see
+  "Photos of other cameras" under the development photos).
+- **An exact rate.** 14 of 25 is 56%; with so few photos the true rate lies, with 95%
+  confidence, between about 37% and 73%.
+- **That CONFIRMED is always right.** 12 of 12 still allows a wrong one in four or five.
+
+For the first 12 of the 25 photos other work ran on the same processor (not on the graphics
+card), against the plan. Their searches ran about 5% slower, and four of these runs ended on
+their time budget, after about 18 of the 20 minutes, all as a LEAD. For the 100 m mark that is
+more likely to have cost `locate` than helped it; for the CONFIRMED mark, four answers that
+more time might have confirmed, rightly or wrongly, were not tested.
+
+### On development photos
 
 On development photos, on which the tools were tuned (73 official Street View frames, 29 of
 them with a sure look), `solve --near` alone, with all its time, gave the following (2026-12-23;
@@ -117,7 +180,7 @@ Before `locate` existed, free sessions (`geochal session`) driven by Claude Haik
 25 km and 13 within 200 km; the best of up to 6 runs per photo was within 1 km for 9. All
 CONFIRMED answers of the 51 runs were within 4 m of the place.
 
-Where it is weak:
+### Where it is weak
 
 - **Choosing the tile.** When the look is not sure, choosing the right ~13 km tile inside the
   right country is the bottleneck: the `scan` look-alike ranking is near chance on generic
