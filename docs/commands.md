@@ -11,6 +11,8 @@
 | `street --lat --lon [--radius] [--limit 10] [--out DIR]` | open street-level pictures near a point (Panoramax, no key); the service chooses which `--limit` pictures of the area it lists, and they come nearest first (`distance_m` from the point): place, date, licence (`license` the link, `license_id` the name), `sequence`, `instance`, the links `thumb` (500 px wide) and `sd` (2048 px), and how many `contributors` took them (not who). `--out DIR` saves the thumbnails of the nearest listed pictures, at most 12, over https only, and each row names its `file`: then `match IMAGE DIR/*.jpg`, or `verify IMAGE FILE --ref-lat LAT --ref-lon LON` with the row's place. A download that fails costs its own row (`download_error`); on HTTP 429 the downloads end at once and `stopped` tells the service's Retry-After |
 | `commons --lat --lon [--radius]` | geotagged Commons photos near a point (distance, bearing) |
 | `shadow --date --time --utc-offset --bearing --ratio` | latitude-band estimate from a shadow |
+| `shadow-time --lat --lon --date [--utc-offset H] [--bearing] [--ratio]` | when a known place threw a shadow on a known date: the time windows that fit its bearing, its ratio (length / height) or both, in UTC, and in local time with `--utc-offset` (the day is then the local one; without it the place's day by the sun, midnight at longitude / 15 hours from UTC, not the UTC day); a ratio alone usually fits twice, before and after noon. No window is an answer (`note` says why, the polar night for one), not an error; a window cut by the edge of the day searched goes on in the neighbouring day (`note`) |
+| `shadow-cross --utc1 TIME [--bearing1] [--ratio1] --utc2 TIME [--bearing2] [--ratio2]` | two shadows of one place at two known UTC times (`"2024-06-21 14:00"`): the places that fit both, told as `shadow` tells its band, with `n_matches_each` (each shadow alone) and `longitude_bands` (a band over the 180th meridian is written west end first, `[174, -177]`). Two ratios alone cross in two places. Shadows of nearly the same time of day are one band twice, and the search covers latitudes -60 to 70 only, so a band may end at its edge: `note` says so |
 | `reverse --lat --lon` | reverse geocode a point (Nominatim/OSM) |
 | `wikipedia --lat --lon` | Wikipedia articles near a point (bearing, summary) |
 | `pano --lat --lon [--radius 50]` | the nearest official Street View panorama within the radius (user photospheres are not counted); none is an answer (`found: false`), not an error |
@@ -44,8 +46,9 @@
 | `session start IMAGE --out OUT` / `run OUT -- TOOL ARGS` / `wait OUT` / `final OUT --claim JSON` | free session mode: an outside agent runs the tools itself, the code judges its final claim (see [Free agent sessions](agent.md#free-agent-sessions)) |
 
 The table names the main options; `geochal TOOL --help` lists them all. Add `--json` to a command
-that prints text (`locate`, `shadow`, `sites`, `wise`, `refsheet`, `footprints`) for JSON; JSON is
-compact by default and `--pretty` indents it. `session start`, `run` and `wait` always print
+that prints text (`locate`, `shadow`, `shadow-time`, `shadow-cross`, `sites`, `wise`, `refsheet`,
+`footprints`) for JSON; JSON is compact by default and `--pretty` indents it. `session start`,
+`run` and `wait` always print
 text, `session final` JSON; the full results of its tools are in `OUT/session/log.jsonl`.
 
 ## How a match is judged
@@ -99,6 +102,6 @@ and `match` have no such check.
 | Bellingcat tool | GeoChallenge equivalent |
 |---|---|
 | `osm-search` / Overpass queries | `geochal osm` |
-| `shadow-finder` | `geochal shadow` |
+| `shadow-finder` | `geochal shadow`, `shadow-cross` (two shadows), `shadow-time` |
 | Wikimedia / geosearch lookups | `geochal commons` |
 | street-level verification | `geochal street` (Panoramax), `pano` / `streetview` / `scan` / `solve` (Street View), `verify` |

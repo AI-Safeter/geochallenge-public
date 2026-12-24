@@ -87,6 +87,53 @@ def cmd_shadow(args):
     return result, header + "\n\n" + ascii_map
 
 
+def cmd_shadow_time(args):
+    from .solar import shadow_times
+    result = shadow_times(args.lat, args.lon, args.date, args.bearing, args.ratio,
+                          args.utc_offset, args.elev_tol, args.az_tol)
+    lines = [
+        f"place: {result['lat']}, {result['lon']}   date: {result['date']}   "
+        f"day searched (UTC): {' to '.join(result['day_utc'])}",
+        f"sun elevation target: {_deg_text(result['target_sun_elevation'])}   "
+        f"expected sun azimuth: {_deg_text(result['expected_sun_azimuth'])}",
+        f"sun up: {result['sun_up_minutes']} min, at most {result['sun_elevation_max']} deg high",
+        f"windows: {result['n_windows']}",
+    ]
+    for window in result["windows"]:
+        local = f"   local {' to '.join(window['local'])}" if "local" in window else ""
+        lines.append(f"  UTC {' to '.join(window['utc'])}{local}   ({window['minutes']} min)")
+    return result, "\n".join(lines + _note(result))
+
+
+def cmd_shadow_cross(args):
+    from .solar import shadow_cross
+    result = shadow_cross((args.utc1, args.bearing1, args.ratio1),
+                          (args.utc2, args.bearing2, args.ratio2), args.elev_tol, args.az_tol)
+    ascii_map = result.pop("map")  # text only, as in `shadow`
+    lines = [
+        f"UTC: {' and '.join(result['utc'])} ({result['minutes_apart']} min apart)",
+        "sun elevation targets: "
+        f"{' / '.join(_deg_text(value) for value in result['target_sun_elevation'])}   "
+        "expected sun azimuths: "
+        f"{' / '.join(_deg_text(value) for value in result['expected_sun_azimuth'])}",
+        f"matches: {result['n_matches']} (each shadow alone: "
+        f"{', '.join(str(count) for count in result['n_matches_each'])})   "
+        f"latitude bands: {result['latitude_bands']}   "
+        f"longitude bands: {result['longitude_bands']}",
+        *_note(result),
+        "# = fits both   . = fits one",
+    ]
+    return result, "\n".join(lines) + "\n\n" + ascii_map
+
+
+def _note(result):
+    return [result["note"]] if "note" in result else []
+
+
+def _deg_text(value):
+    return "not measured" if value is None else f"{value} deg"
+
+
 def cmd_reverse(args):
     from .providers.nominatim import reverse
     return reverse(args.lat, args.lon, zoom=args.zoom), None
@@ -1765,6 +1812,35 @@ def build_parser():
     p.add_argument("--elev-tol", type=float, default=2.5)
     p.add_argument("--az-tol", type=float, default=10.0)
     p.set_defaults(func=cmd_shadow)
+
+    p = sub.add_parser("shadow-time", parents=[common],
+                       help="when a known place threw a shadow on a known date: the time "
+                            "windows that fit its bearing, its ratio or both")
+    p.add_argument("--lat", type=float, required=True)
+    p.add_argument("--lon", type=float, required=True)
+    p.add_argument("--date", required=True, help="YYYY-MM-DD, the day at the place")
+    p.add_argument("--utc-offset", type=float, default=None,
+                   help="hours, e.g. 2 for CEST: the windows are told in local time too, and "
+                        "the day is the local one (without it: the place's day by the sun)")
+    p.add_argument("--bearing", type=float, help="compass direction the shadow points to")
+    p.add_argument("--ratio", type=float, help="shadow length / object height")
+    p.add_argument("--elev-tol", type=float, default=2.5)
+    p.add_argument("--az-tol", type=float, default=10.0)
+    p.set_defaults(func=cmd_shadow_time)
+
+    p = sub.add_parser("shadow-cross", parents=[common],
+                       help="where two shadows of one place at two known UTC times both fit: "
+                            "the crossing of their two bands")
+    for number in ("1", "2"):
+        p.add_argument("--utc" + number, required=True, metavar="TIME",
+                       help=f"when shadow {number} was seen, UTC: \"YYYY-MM-DD HH:MM\"")
+        p.add_argument("--bearing" + number, type=float, metavar="DEG",
+                       help=f"compass direction shadow {number} points to")
+        p.add_argument("--ratio" + number, type=float, metavar="RATIO",
+                       help=f"shadow {number}: its length / object height")
+    p.add_argument("--elev-tol", type=float, default=2.5)
+    p.add_argument("--az-tol", type=float, default=10.0)
+    p.set_defaults(func=cmd_shadow_cross)
 
     p = sub.add_parser("reverse", parents=[common], help="reverse geocode a point (Nominatim/OSM)")
     p.add_argument("--lat", type=float, required=True)
