@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import unicodedata
 import sys
 
 from ..util import CACHE_ROOT, DATA_ROOT
@@ -27,17 +28,81 @@ FACT_TABLES = {
     "driving_side": "driving_side.json",
 }
 
+POSTCODE_REGIONS_MAX = 5  # countries whose region is told for one postcode
+POSTCODE_REGIONS_NOTE = (
+    "per postcode, of the countries it fits those with the best score shown (none when more "
+    "than 5 share it; `more` = how many other countries it fits): the first-order unit "
+    "(state, province; in a small country a town or parish) that most listed postcodes "
+    "beginning like it lie in, and their share; null = none known. A lead only if the "
+    "country is right: a territory with a country code of its own is another country")
+# a front that would use up the beginning of a code (any other stays in the key)
+POSTCODE_FRONT = {"LV": "LV"}
+# countries of which the list holds only the first part of a code: so many characters of
+# it are the key, 0 = the whole part before the last three characters (W2 of W2 1JU)
+POSTCODE_FIRST_PART = {"GB": 0, "CA": 3, "IE": 3, "MT": 3, "NL": 3}
+
 _TABLES = {}
 
 
 def table(name):
     if name not in _TABLES:
         try:
-            with open(os.path.join(DATA, name)) as handle:
+            with open(os.path.join(DATA, name), encoding="utf-8") as handle:
                 _TABLES[name] = json.load(handle)
         except (OSError, ValueError):
             _TABLES[name] = {}
     return _TABLES[name]
+
+
+def postcode_key(code, written):
+    """A postcode as data/clues/postcode_region.json keys it: its length and first three
+    characters ("5|803"), counted without spaces, dashes and what the country writes in
+    front (LV-), in capitals, digits of any script as 0-9. A code of another length than the listed
+    ones of its country is another numbering and finds no row. Of a country whose list
+    holds only the first part of a code (POSTCODE_FIRST_PART), that part is the key ("W2").
+    tools/build_clue_tables.py cuts the same way (a test holds the two together)."""
+    text = "".join(str(unicodedata.decimal(char)) if char.isdecimal() else char
+                   for char in str(written or ""))
+    text = re.sub(r"[\s-]+", "", text).upper()
+    if text.startswith(POSTCODE_FRONT.get(code, "\0")):
+        text = text[len(POSTCODE_FRONT[code]):]
+    if code in POSTCODE_FIRST_PART:
+        return text[:POSTCODE_FIRST_PART[code] or -3]
+    return f"{len(text)}|{text[:3]}"
+
+
+def postcode_region(code, written):
+    """[region, share] of the country's postcodes that begin like ``written``: the
+    first-order unit most of them lie in and the share that do; None when the table knows
+    none (or holds something else there). It says where in a country, never which country."""
+    regions = table("postcode_region.json")
+    if not isinstance(regions, dict):
+        return None
+    row = regions.get(f"{code}|{postcode_key(code, written)}")
+    if (isinstance(row, list) and len(row) == 2 and isinstance(row[0], str) and row[0].strip()
+            and isinstance(row[1], (int, float)) and not isinstance(row[1], bool)
+            and 0.5 < row[1] <= 1):  # "most" is more than half
+        return [row[0], row[1]]
+    return None
+
+
+def _postcode_regions(value, fitting, by_code):
+    """The entry of one postcode fact: of the countries it fits, those with the best score,
+    each with its region (None when unknown), and how many other countries it fits. More
+    than POSTCODE_REGIONS_MAX with that score are a tie that says nothing: none is listed
+    (the order inside a tie is by code, as agent/region.py has it). ``fitting`` =
+    [(code, score)] in the order of the ranking."""
+    best = round(fitting[0][1], 3)  # as the ranking shows it: sums differ in their last bit
+    top = sorted(code for code, score in fitting if round(score, 3) == best)
+    rows = []
+    for code in top if len(top) <= POSTCODE_REGIONS_MAX else ():
+        region, share = postcode_region(code, value) or (None, None)
+        rows.append({"code": code, "country": by_code.get(code, code), "region": region,
+                     "share": share})
+    entry = {"postcode": value, "regions": rows}
+    if len(fitting) > len(rows):
+        entry["more"] = len(fitting) - len(rows)
+    return entry
 
 
 def country_names():
@@ -262,7 +327,7 @@ def clues_to_countries(facts):
     by_code = {code: name for name, code in names.items()}
     scores, matched = {}, {}
     no_coverage, matched_nothing = [], []
-    used = []
+    used, postcodes = [], []
     for fact_type, value in facts:
         fact_type = (fact_type or "").strip().lower().replace("-", "_")
         label = f"{fact_type}={value}"
@@ -278,18 +343,28 @@ def clues_to_countries(facts):
             area = phone_area(value)
             if area:
                 entry["area"] = area  # the brain can geocode-name it
+        if fact_type == "postcode":
+            postcodes.append((value, codes))
         used.append(entry)
         weight = math.log(N_COUNTRIES / max(len(codes), 1))
         for code in codes:
             scores[code] = scores.get(code, 0.0) + weight
             matched.setdefault(code, []).append(label)
     ranking = sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))
-    return {"facts": used, "ranking": [
+    result = {"facts": used, "ranking": [
         {"country": by_code.get(code, code), "code": code,
          "score": round(score, 3), "facts": matched.get(code, [])}
         for code, score in ranking[:20]],
         "no_coverage": no_coverage, "matched_nothing": matched_nothing,
         "disclaimer": "additive hints only: confirm with imagery, never a filter"}
+    # At the very end of the answer: the regions move no country, and the brain of an
+    # automatic run, which is shown only the beginning of an answer, loses nothing of it.
+    if postcodes and table("postcode_region.json"):
+        result["postcode_regions"] = [
+            _postcode_regions(value, [pair for pair in ranking if pair[0] in codes], by_code)
+            for value, codes in postcodes]
+        result["postcode_regions_note"] = POSTCODE_REGIONS_NOTE
+    return result
 
 
 GUIDEBOOK_NOTE = ("guidebook table is not shipped (unclear rights); build it locally "

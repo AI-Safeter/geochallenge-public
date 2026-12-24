@@ -7,9 +7,12 @@ the licences/source URLs are written to data/clues/SOURCES.md.
 Run: python tools/build_clue_tables.py [table ...]
      python tools/build_clue_tables.py plate_region=kfz250.utm32s.csv.zip   (a file you have)
 """
+import collections
+import fractions
 import csv
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -17,6 +20,7 @@ import time
 import unicodedata
 import urllib.request
 import zipfile
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data", "clues")
@@ -534,6 +538,156 @@ def plate_region_text(regions):
     return "{" + ", ".join(countries) + "}\n"
 
 
+GEONAMES_POSTCODES_URL = "https://download.geonames.org/export/zip/allCountries.zip"
+POSTCODE_FILE_MAX = 400_000_000  # bytes the postcode file may unpack to (144 MB in 2026)
+# as in `geochallenge.clues.countries` (a test holds the two together)
+POSTCODE_FRONT = {"LV": "LV"}
+# what only the list writes in front of a code: the country's own format has none
+LISTED_FRONT = {"AZ": "AZ", "HT": "HT", "MD": "MD", "LU": "L"}
+POSTCODE_FIRST_PART = {"GB": 0, "CA": 3, "IE": 3, "MT": 3, "NL": 3}
+
+
+def postcode_key(code, written):
+    """As `geochallenge.clues.countries.postcode_key`."""
+    text = "".join(str(unicodedata.decimal(char)) if char.isdecimal() else char
+                   for char in str(written or ""))
+    text = re.sub(r"[\s-]+", "", text).upper()
+    if text.startswith(POSTCODE_FRONT.get(code, "\0")):
+        text = text[len(POSTCODE_FRONT[code]):]
+    if code in POSTCODE_FIRST_PART:
+        return text[:POSTCODE_FIRST_PART[code] or -3]
+    return f"{len(text)}|{text[:3]}"
+
+
+def _listed_key(code, listed, pattern):
+    """The key of a code as the list holds it, None for one no written code can stand for:
+    a code the country's own format (``pattern``) does not read, with or without what the
+    list writes in front (a CEDEX address, another numbering); of a country listed by
+    the first part of its codes, what is neither such a part nor a whole code."""
+    text = listed.upper().strip()
+    bare = re.sub(rf"^{LISTED_FRONT.get(code, chr(0))}[\s-]*", "", text)
+    try:
+        whole = next((form for form in (text, bare) if re.fullmatch(pattern, form)), None)
+    except re.error:
+        return None
+    if whole:
+        return postcode_key(code, whole)
+    cut, part = POSTCODE_FIRST_PART.get(code), re.sub(r"[\s-]+", "", text)
+    if cut is None or not re.fullmatch(r"[0-9A-Z]{2,4}", part) or len(part) < cut:
+        return None
+    return part[:cut or None]
+
+
+def postcode_region_table(raw, formats, least=28000, least_countries=78):
+    """{"CC|key": [region, share]} from the bytes of GeoNames' allCountries.zip: for the
+    postcodes of a country with one key (`postcode_key`: their length and beginning), the
+    first-order unit (state, province) that more than half of them lie in, by the name the
+    list gives it, and the share that do. Postcodes are counted, not the places that share
+    one: a postcode whose places lie in several units counts for each by the part of its
+    places there, and its places without a unit lie in none. So does a place whose unit code
+    is not the one code that more of the country's lines with that unit name carry than any
+    other (a part that became a unit of its own under the old name; no code agrees with any,
+    two codes as often as each other with none). The islands with country codes
+    of their own that the list files under GB too make no GB row. ``formats`` = {country: pattern of
+    its codes}, as `postcode.json` has them: only codes a written code can stand for make
+    rows (`_listed_key`). No place names below the unit and no coordinates. What is plainly
+    not the whole file (no zip, the list missing, packed in another way than stored or
+    deflated, damaged or not UTF-8, fewer than ``least`` keys or ``least_countries`` countries) is a
+    ValueError; a list thinned by a few percent is not told from a whole one."""
+    places = {}  # key -> postcode -> Counter((region name, unit code) of each of its places)
+    codes = {}  # (country, region name) -> Counter(the unit codes its lines carry)
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            found = [name for name in archive.namelist()
+                     if os.path.basename(name) == "allCountries.txt"]
+            if len(found) != 1:
+                raise ValueError(f"allCountries.txt: {len(found)} files of that name in the zip")
+            info = archive.getinfo(found[0])
+            if info.file_size > POSTCODE_FILE_MAX:
+                raise ValueError("allCountries.txt: too large to be the list")
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ValueError("allCountries.txt: packed in another way than the list is")
+            with archive.open(found[0]) as lines:
+                for line in io.TextIOWrapper(lines, encoding="utf-8-sig"):
+                    parts = [part.strip() for part in line.rstrip("\n").split("\t")]
+                    if len(parts) < 2:
+                        continue
+                    country, code = parts[0], parts[1].upper()
+                    unit = "".join(parts[3:4]), "".join(parts[4:5])
+                    if all(unit):
+                        codes.setdefault((country, unit[0]), collections.Counter())[unit[1]] += 1
+                    part = _listed_key(country, code, formats[country]) \
+                        if country in formats else None
+                    if part is not None and not (country == "GB"
+                                                 and code.startswith(("GY", "JE", "IM"))):
+                        places.setdefault(f"{country}|{part}", {}).setdefault(
+                            code, collections.Counter())[unit] += 1
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
+        raise ValueError(f"not the postcode zip of GeoNames: {exc}") from None
+    for unit, counts in codes.items():  # the one code most lines of the name carry, or none
+        (most, lines), *rest = counts.most_common(2)
+        codes[unit] = None if rest and rest[0][1] == lines else most
+    table = {}
+    for key in sorted(places):
+        units = collections.Counter()  # region name -> postcodes that lie in it, in parts
+        for names in places[key].values():
+            for (name, unit), count in names.items():
+                if name and unit in ("", codes.get((key[:2], name))):
+                    units[name] += fractions.Fraction(count, sum(names.values()))
+        name, most = max(units.items(), key=lambda pair: pair[1], default=("", 0))
+        share = most / len(places[key])
+        if share > fractions.Fraction(1, 2) and name.casefold() != key[:2].casefold():
+            # "As" is no name of a region; a share is cut, so only all is told as all
+            table[key] = [name, max(0.51, math.floor(share * 100) / 100)]
+    countries = len({key[:2] for key in table})
+    if len(table) < least or countries < least_countries:
+        raise ValueError(f"{len(table)} keys of postcodes in {countries} countries: "
+                         "not the whole list")
+    return table
+
+
+def postcode_region_text(table):
+    """One beginning a line, so that a later state of the table shows as a readable diff."""
+    return "{\n" + ",\n".join(f"{json.dumps(key)}: {json.dumps(row, ensure_ascii=False)}"
+                               for key, row in table.items()) + "\n}\n"
+
+
+def build_postcode_region(path=None):
+    cached = "geonames_postcodes_allCountries.zip"
+    if path:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    else:
+        raw = fetch(GEONAMES_POSTCODES_URL, name=cached)
+    with open(os.path.join(DATA, "postcode.json"), encoding="utf-8") as handle:
+        formats = {code: entry.get("regex") or "" for code, entry in json.load(handle).items()}
+    try:
+        table = postcode_region_table(raw, formats)
+    except ValueError as exc:  # the download stays: it may be the only copy there is
+        raise ValueError(f"{exc} (read from {path or os.path.join(CACHE, cached)}; a cached "
+                         "download is used again until that file is removed)") from None
+    name = "postcode_region.json"
+    with open(os.path.join(DATA, name), "w", encoding="utf-8") as handle:
+        handle.write(postcode_region_text(table))
+    countries = len({key[:2] for key in table})
+    print(f"{name}: {len(table)} keys in {countries} countries", flush=True)
+    SOURCES[name] = {
+        "source": "country and key of a postcode (its length and first three characters; "
+                  "where only the first part of a code is listed: of GB that part, of CA, "
+                  "IE, MT and NL its first three characters) -> [first-order unit (state, "
+                  "province; in a small country a town or parish) that more than half of "
+                  "the listed postcodes with that key lie in, their share; a postcode whose "
+                  "places lie in several units counts for each by the part of its places "
+                  "there, a place whose unit code is not the one its unit's name mostly "
+                  f"carries in the country for none], {len(table)} keys in {countries} "
+                  "countries, "
+                  "from the postal code file of GeoNames (allCountries.zip, table built "
+                  f"{time.strftime('%Y-%m-%d')}); keys without such a majority, codes "
+                  "the country's own format in `postcode.json` does not read, place names "
+                  "below the unit and coordinates left out. Read by `clues/countries.py`",
+        "licence": "CC BY 4.0, https://www.geonames.org/"}
+
+
 def build_plate_region(path=None):
     if path:
         with open(path, "rb") as handle:
@@ -562,6 +716,7 @@ BUILDERS = {
     "guidebook": build_guidebook, "image_clue": build_image_clue,
     "driving_side": build_driving_side,
     "demonyms": build_demonyms, "plate_region": build_plate_region,
+    "postcode_region": build_postcode_region,
 }
 
 

@@ -30,6 +30,7 @@ from ..util import TILE_OVERLAP_MAX, box_share
 
 PRINT_CHARS = 6000
 SHORT_FIELD_CHARS = 1500  # a field this long prints after the short ones
+LAST_FIELDS = ("postcode_regions", "postcode_regions_note")  # always after all the others
 # Claude Code moves a Bash call to the background after ~180 s (a benchmark run, 2026-12-12:
 # a brain's scan went there, it could not wait without a shell loop and answered from the
 # country point, 56 km off): `session wait` blocks for less than that and repeats.
@@ -392,10 +393,14 @@ def _shown(result):
         return result["text"]
     sizes = {key: len(json.dumps(value, ensure_ascii=False, default=str))
              for key, value in result.items()}
-    if sum(sizes.values()) <= PRINT_CHARS:
+    # an addition at the end of an answer stays there, and makes none long that was not
+    last = {key: result[key] for key in LAST_FIELDS if key in result}
+    if sum(size for key, size in sizes.items() if key not in last) <= PRINT_CHARS:
         return result
-    return {**{key: value for key, value in result.items() if sizes[key] < SHORT_FIELD_CHARS},
-            **{key: value for key, value in result.items() if sizes[key] >= SHORT_FIELD_CHARS}}
+    kept = {key: value for key, value in result.items() if key not in last}
+    return {**{key: value for key, value in kept.items() if sizes[key] < SHORT_FIELD_CHARS},
+            **{key: value for key, value in kept.items() if sizes[key] >= SHORT_FIELD_CHARS},
+            **last}
 
 
 def shown_text(result, rest):

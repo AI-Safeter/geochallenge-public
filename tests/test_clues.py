@@ -174,6 +174,241 @@ class TestPlateRegionFile(unittest.TestCase):
                 self.assertNotIn("districts", match(text), text)
 
 
+class TestPostcodeRegionBuilder(unittest.TestCase):
+    """tools/build_clue_tables.py reads the postcode file of GeoNames; here a made-up one."""
+
+    @classmethod
+    def setUpClass(cls):
+        TestPlateRegionBuilder.setUpClass.__func__(cls)
+
+    def archive(self, rows, name="allCountries.txt", how=zipfile.ZIP_STORED, text="utf-8"):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", how) as made:
+            made.writestr(name, "".join("\t".join(row) + "\n" for row in rows).encode(text))
+        return buffer.getvalue()
+
+    @staticmethod
+    def row(country, code, region, unit="", place=None):
+        return [country, code, place or f"a place of {country}", region, unit, "", "", "", "",
+                "1.5", "2.5", "4"]
+
+    FORMATS = {"DE": r"\d{5}", "FR": r"\d{5}", "LV": r"LV-\d{4}", "LU": r"\d{4}",
+               "AZ": r"\d{4}", "HT": r"\d{4}", "MD": r"\d{4}",
+               "CR": r"\d{4,5}", "GB": r"[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}",
+               "NL": r"\d{4} ?[A-Z]{2}", "CA": r"[A-Z]\d[A-Z] ?\d[A-Z]\d",
+               "IN": r"\d{6}", "MT": r"[A-Z]{3} ?\d{2,4}", "XX": "(("}
+
+    def table(self, rows, **more):
+        more.setdefault("least", 1), more.setdefault("least_countries", 1)
+        return self.tool.postcode_region_table(self.archive(rows), self.FORMATS, **more)
+
+    def test_the_region_of_most_codes_of_each_beginning_and_no_point(self):
+        row = self.row
+        table = self.table([
+            row("DE", "80331", "Glenmoor", "G"), row("DE", "80335", "Glenmoor", "G"),
+            row("DE", "80399", "Oakford", "O"),
+            row("DE", "80336", "Glenmoor", "G")[:4],  # a line that ends with the region
+            row("LV", "LV-1001", "Kelmora", "K"), row("LU", "L-1001", "Kelmora", "K"),
+            # what only the list writes in front of a code
+            row("AZ", "AZ 1001", "Kelmora"), row("HT", "HT6110", "Kelmora"),
+            row("MD", "MD-2012", "Kelmora"), row("DE", "DE-90402", "Kelmora"),
+            row("ZZ", "80331", "Glenmoor", "G"),  # a country without a format: never asked
+            row("XX", "80331", "Glenmoor", "G"),  # a format that is no pattern
+            ["a broken line"]])
+        self.assertEqual(table, {"AZ|4|100": ["Kelmora", 1.0], "DE|5|803": ["Glenmoor", 0.75],
+                                 "HT|4|611": ["Kelmora", 1.0], "LU|4|100": ["Kelmora", 1.0],
+                                 "LV|4|100": ["Kelmora", 1.0], "MD|4|201": ["Kelmora", 1.0]})
+        self.assertEqual(list(table), sorted(table))
+
+    def test_only_codes_the_country_s_own_format_reads_make_rows(self):
+        row = self.row
+        table = self.table([
+            row("DE", "803311", "Glenmoor"),  # six digits: another numbering
+            row("FR", "80331 CEDEX 01", "Oakford"),  # no code a person writes
+            row("CR", "20101", "Kelmora"), row("CR", "20102", "Kelmora")])
+        self.assertEqual(table, {"CR|5|201": ["Kelmora", 1.0]})
+        from geochallenge.clues import countries
+        self.assertEqual(countries.postcode_key("CR", "2010"), "4|201")  # finds no such row
+
+    def test_codes_are_counted_not_places_and_a_region_by_its_name(self):
+        row = self.row
+        table = self.table([  # one code with five villages against three codes
+            *[row("DE", "80331", "Glenmoor", "G", f"village {n}") for n in range(5)],
+            row("DE", "80332", "Oakford", "O"), row("DE", "80333", "Oakford", "O"),
+            row("DE", "80334", "Oakford", "O"),
+            # one unit code used for two regions: the name of the rows themselves counts
+            row("FR", "25001", "Kelmora", "22"), row("FR", "25002", "Kelmora", "22"),
+            row("FR", "23001", "Fortville", "22"), row("FR", "23002", "Fortville", "22"),
+            row("FR", "23003", "Fortville", "22"),
+            # a region under its unit code and under no code is one region
+            row("FR", "19001", "Lindenau", "27"), row("FR", "19002", "Lindenau", "27"),
+            row("FR", "19003", "Lindenau", "")])
+        self.assertEqual(table, {"DE|5|803": ["Oakford", 0.75], "FR|5|190": ["Lindenau", 1.0],
+                                 "FR|5|230": ["Fortville", 1.0], "FR|5|250": ["Kelmora", 1.0]})
+
+    def test_a_place_whose_unit_code_is_not_that_of_its_region_lies_in_none(self):
+        row = self.row  # a part of a region that became one of its own: old name, new code
+        table = self.table([
+            *[row("FR", f"1900{n}", "Lindenau", "27") for n in range(1, 5)],
+            row("FR", "19005", "Lindenau", "M"),
+            row("FR", "31001", "Lindenau", "M"), row("FR", "31002", "Lindenau", "M"),
+            # the code a name mostly has is that of its own country
+            row("DE", "57501", "Lindenau", "M"), row("DE", "57502", "Lindenau", "M"),
+            # two codes as often as each other: neither is that of the region
+            row("FR", "41001", "Oakford", "A"), row("FR", "42001", "Oakford", "B")])
+        self.assertEqual(table, {"FR|5|190": ["Lindenau", 0.8], "DE|5|575": ["Lindenau", 1.0]})
+
+    def test_the_share_is_of_all_the_codes_that_begin_so(self):
+        row = self.row
+        table = self.table([
+            # a code lying in two regions counts for each by the part of its places there:
+            # 1/2 + 1 + 1 + 1/3 + 1 of 5 codes
+            row("DE", "41401", "Glenmoor"), row("DE", "41401", "Oakford"),
+            row("DE", "41402", "Glenmoor"), row("DE", "41403", "Glenmoor"),
+            row("DE", "41404", "Oakford", place="a"), row("DE", "41404", "Oakford", place="b"),
+            row("DE", "41404", "Glenmoor"), row("DE", "41405", "Glenmoor"),
+            row("DE", "51501", "Glenmoor"), row("DE", "51501", "Oakford"),  # alone: no row
+            row("DE", "61601", "Oakford"), row("DE", "61601", "Glenmoor"),
+            row("DE", "61602", "Glenmoor"), row("DE", "61602", "Oakford"),
+            # the largest of three regions of one code holds half of its places: no row
+            row("DE", "52501", "Glenmoor", place="a"), row("DE", "52501", "Glenmoor", place="b"),
+            row("DE", "52501", "Oakford"), row("DE", "52501", "Kelmora"),
+            row("DE", "53501", "Glenmoor", place="a"), row("DE", "53501", "Glenmoor", place="b"),
+            row("DE", "53501", "Glenmoor", place="c"), row("DE", "53501", "Oakford"),
+            # places without a region are places of the code too
+            row("DE", "54501", "Glenmoor"), *[row("DE", "54501", "", place=p) for p in "abc"],
+            row("DE", "55501", ""), *[row("DE", "55501", "Glenmoor", place=p) for p in "abc"],
+            # nine codes with 4 of 9 places there and one whole code are 5 of 10, to the dot
+            *[row("DE", f"5600{n}", "Glenmoor", place=p) for n in range(1, 10) for p in "abcd"],
+            *[row("DE", f"5600{n}", "Oakford", place=p) for n in range(1, 10) for p in "efghi"],
+            row("DE", "56010", "Glenmoor"),
+            # a line cut off after the place, or after the code, is a place without a region
+            row("DE", "57501", "Glenmoor"), row("DE", "57502", "")[:3],
+            row("DE", "57503", "")[:2], row("DE", "57504", "Glenmoor"),
+            # codes without a region count too: 2 of 5 is no majority, 3 of 5 is one
+            row("DE", "81101", "Kelmora"), row("DE", "81102", "Kelmora"),
+            row("DE", "81103", ""), row("DE", "81104", ""), row("DE", "81105", ""),
+            row("DE", "82101", "Kelmora"), row("DE", "82102", "Kelmora"),
+            row("DE", "82103", "Kelmora"), row("DE", "82104", ""), row("DE", "82105", ""),
+            row("DE", "80331", "Glenmoor"), row("DE", "80332", "Oakford"),  # 1 : 1
+            row("DE", "90331", "De")])  # the country's code as a name
+        self.assertEqual(table, {"DE|5|414": ["Glenmoor", 0.76], "DE|5|535": ["Glenmoor", 0.75],
+                                 "DE|5|555": ["Glenmoor", 0.75], "DE|5|821": ["Kelmora", 0.6]})
+        many = self.table([*[row("DE", f"70{n:03d}", "Glenmoor") for n in range(1, 100)],
+                           *[row("DE", f"70{n:03d}", "Glenmoor", place="b") for n in range(1, 100)],
+                           row("DE", "70000", "Oakford")])
+        self.assertEqual(many, {"DE|5|700": ["Glenmoor", 0.99]})  # 99 of 100 is not told as all
+        close = self.table([*[row("IN", f"700{n:03d}", "Glenmoor") for n in range(101)],
+                            *[row("IN", f"700{n:03d}", "Oakford") for n in range(101, 200)]])
+        self.assertEqual(close, {"IN|6|700": ["Glenmoor", 0.51]})  # 101 of 200, not "0.5"
+        cut = self.table([*[row("IN", f"701{n:03d}", "Glenmoor") for n in range(57)],
+                          *[row("IN", f"701{n:03d}", "Oakford") for n in range(57, 100)]])
+        self.assertEqual(cut, {"IN|6|701": ["Glenmoor", 0.57]})  # 57 of 100 is 0.57, not 0.56
+
+    def test_where_only_the_first_part_is_listed_it_is_the_key(self):
+        row = self.row
+        table = self.table([row("GB", "CH6", "Glenmoor"), row("GB", "CH65", "Oakford"),
+                            row("GB", "W2", "Lindenau"), row("NL", "1012", "Kelmora"),
+                            row("NL", "1013", "Kelmora"), row("CA", "K1A", "Fortville"),
+                            row("CA", "T3T 0A1", "Lindenau"),  # one listed in full
+                            row("CA", "T3T0A", "Oakford"),  # neither a part nor a code
+                            row("CA", "T3T0B", "Oakford"),
+                            row("CA", "K1", "Oakford"),  # shorter than the part of a code
+                            # islands with country codes of their own, filed under GB too
+                            row("GB", "gy2", "Glenmoor"), row("GB", "JE3", "Glenmoor"),
+                            row("GB", "IM9", "Glenmoor"),
+                            row("MT", "IMS", "Kelmora")])  # only GB has such islands
+        self.assertEqual(table, {"CA|K1A": ["Fortville", 1.0], "CA|T3T": ["Lindenau", 1.0],
+                                 "GB|CH6": ["Glenmoor", 1.0],
+                                 "GB|CH65": ["Oakford", 1.0], "GB|W2": ["Lindenau", 1.0],
+                                 "MT|IMS": ["Kelmora", 1.0], "NL|101": ["Kelmora", 1.0]})
+
+    def test_a_written_code_finds_the_row_of_its_listed_form(self):
+        from geochallenge.clues import countries
+        for code, written, listed in (
+                ("DE", "803 31", "80331"), ("LV", "LV-1001", "LV-1001"), ("LU", "1009", "L-1009"),
+                ("GB", "W2 1JU", "W2"), ("GB", "ch65 1aa", "CH65"), ("NL", "1012 AB", "1012"),
+                ("CA", "K1A 0B6", "K1A"), ("CR", "20101", "20101"),
+                ("DE", "\uff18\uff10\uff13\uff13\uff11", "80331")):
+            table = self.table([self.row(code, listed, "Glenmoor")])
+            self.assertEqual(list(table), [f"{code}|{countries.postcode_key(code, written)}"],
+                             (code, written))
+        for code, written in (("DE", "803 31"), ("LV", "LV-1001"), ("GB", "W2 1JU"),
+                              ("NL", "1012 AB"), ("AR", "C1425ABC"), ("DE", ""), ("IT", "12"),
+                              ("DE", "\u09ee\u09e6\u09e9\u09e9\u09e7"), ("LU", "L-1009")):
+            self.assertEqual(self.tool.postcode_key(code, written),
+                             countries.postcode_key(code, written), (code, written))
+        self.assertEqual(self.tool.POSTCODE_FRONT, countries.POSTCODE_FRONT)
+        self.assertEqual(self.tool.POSTCODE_FIRST_PART, countries.POSTCODE_FIRST_PART)
+
+    def test_one_beginning_a_line_that_json_reads_back(self):
+        table = self.table([self.row("DE", "80331", "Glenmoor"),
+                            self.row("FR", "80331", "Oakford")])
+        text = self.tool.postcode_region_text(table)
+        self.assertEqual(json.loads(text), table)
+        self.assertEqual(text.splitlines()[1], '"DE|5|803": ["Glenmoor", 1.0],')
+        self.assertEqual(len(text.splitlines()), 4)
+
+    def test_what_is_not_the_whole_file_is_refused(self):
+        rows = [self.row("DE", "80331", "Glenmoor")]
+        good, small = self.archive(rows), {"least": 1, "least_countries": 1}
+        packed = self.archive(rows * 400, how=zipfile.ZIP_DEFLATED)
+        self.assertEqual(self.tool.postcode_region_table(packed, self.FORMATS, **small),
+                         {"DE|5|803": ["Glenmoor", 1.0]})
+        cut, flipped = packed[:len(packed) * 2 // 3], bytearray(packed)
+        flipped[60] ^= 0xFF  # inside the packed text
+        latin = self.archive([self.row("DE", "80331", "Glenm\u00f6r")], text="latin-1")
+        method, locked = bytearray(good), bytearray(good)
+        central = good.index(b"PK\x01\x02")
+        method[8], method[central + 10] = 99, 99  # a way of packing no reader knows
+        locked[central + 8] |= 1  # marked as locked with a password
+        for raw in (b"<html>not found</html>", self.archive(rows, name="other.txt"),
+                    good[:len(good) // 2], cut, bytes(flipped), latin, bytes(method),
+                    bytes(locked), self.archive(rows, how=zipfile.ZIP_BZIP2),
+                    self.archive(rows, how=zipfile.ZIP_LZMA)):
+            with self.assertRaises(ValueError):
+                self.tool.postcode_region_table(raw, self.FORMATS, **small)
+        for more in ({"least": 2, "least_countries": 1}, {"least": 1, "least_countries": 2}, {}):
+            with self.assertRaises(ValueError):  # too few beginnings or countries
+                self.tool.postcode_region_table(good, self.FORMATS, **more)
+        import inspect
+        defaults = inspect.signature(self.tool.postcode_region_table).parameters
+        self.assertEqual((defaults["least"].default, defaults["least_countries"].default),
+                         (28000, 78))  # the list of 2026: 29,645 keys, 79 countries
+        marked = b"\xef\xbb\xbf" + ("\t".join(rows[0]) + "\n").encode()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as made:
+            made.writestr("allCountries.txt", marked)
+        self.assertEqual(self.tool.postcode_region_table(buffer.getvalue(), self.FORMATS, **small),
+                         {"DE|5|803": ["Glenmoor", 1.0]})  # a byte order mark loses no line
+        twice = io.BytesIO()
+        with zipfile.ZipFile(twice, "w") as made:
+            for folder in ("a", "b"):
+                made.writestr(f"{folder}/allCountries.txt", "\t".join(rows[0]) + "\n")
+        with self.assertRaises(ValueError):
+            self.tool.postcode_region_table(twice.getvalue(), self.FORMATS, **small)
+        damaged = bytearray(good)
+        at = damaged.index(b"80331")
+        damaged[at:at + 5] = b"80332"  # the stored check sum no longer fits
+        with self.assertRaises(ValueError):
+            self.tool.postcode_region_table(bytes(damaged), self.FORMATS, **small)
+        with mock.patch.object(self.tool, "POSTCODE_FILE_MAX", 10), self.assertRaises(ValueError):
+            self.tool.postcode_region_table(good, self.FORMATS, **small)
+
+    def test_a_refused_download_stays_in_the_cache_and_is_named(self):
+        """The cache may hold the only copy of a source that is withdrawn later."""
+        with tempfile.TemporaryDirectory() as folder:
+            kept = os.path.join(folder, "geonames_postcodes_allCountries.zip")
+            with open(kept, "wb") as handle:
+                handle.write(b"not a zip")
+            with mock.patch.object(self.tool, "CACHE", folder), \
+                    mock.patch.object(self.tool, "fetch", lambda url, name: b"not a zip"), \
+                    self.assertRaises(ValueError) as refused:
+                self.tool.build_postcode_region()
+            self.assertTrue(os.path.exists(kept))
+            self.assertIn(kept, str(refused.exception))
+
+
 class TestPlateRegionBuilder(unittest.TestCase):
     """tools/build_clue_tables.py reads the official zip; here a made-up one."""
 
