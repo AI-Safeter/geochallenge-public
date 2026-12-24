@@ -7,6 +7,8 @@ the licences/source URLs are written to data/clues/SOURCES.md.
 Run: python tools/build_clue_tables.py [table ...]
      python tools/build_clue_tables.py plate_region=kfz250.utm32s.csv.zip   (a file you have)
 """
+import collections
+import contextlib
 import csv
 import io
 import json
@@ -534,13 +536,94 @@ def plate_region_text(regions):
     return "{" + ", ".join(countries) + "}\n"
 
 
-def build_plate_region(path=None):
+def _source(path, url, name, read):
+    """``read(bytes)`` of the file at ``path``, else of the cached download of ``url``. A
+    download that ``read`` refuses leaves the cache: the next build fetches it again."""
     if path:
         with open(path, "rb") as handle:
-            raw = handle.read()
-    else:
-        raw = fetch(KFZ250_URL, name="kfz250.utm32s.csv.zip")
-    table, state = plate_region_table(raw)
+            return read(handle.read())
+    raw = fetch(url, name=name)
+    try:
+        return read(raw)
+    except ValueError:
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(CACHE, name))
+        raise
+
+
+GEONAMES_POSTCODES_URL = "https://download.geonames.org/export/zip/allCountries.zip"
+POSTCODE_FILE_MAX = 400_000_000  # bytes the postcode file may unpack to (144 MB in 2026)
+
+
+def postcode_prefix(code, written):
+    """As `geochallenge.clues.countries.postcode_prefix` (a test holds the two together)."""
+    text = re.sub(r"[\s-]+", "", str(written or "")).upper()
+    if code == "LV" and text.startswith("LV"):
+        text = text[2:]
+    return text[:3]
+
+
+def postcode_region_table(raw, least=20000):
+    """{"CC|beginning": [region, share]} from the bytes of GeoNames' allCountries.zip: for
+    the first three characters of the postcodes of a country, the first-order region (state,
+    province) most of those codes lie in and the share of them that do. No place names
+    below the region and no coordinates. Anything that is not the whole file (no zip, the
+    list missing, fewer than ``least`` beginnings) is a ValueError."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"not the postcode zip of GeoNames: {exc}") from None
+    counts = {}
+    with archive:
+        names = [name for name in archive.namelist()
+                 if os.path.basename(name) == "allCountries.txt"]
+        if len(names) != 1:
+            raise ValueError(f"allCountries.txt: {len(names)} files of that name in the zip")
+        if archive.getinfo(names[0]).file_size > POSTCODE_FILE_MAX:
+            raise ValueError("allCountries.txt: too large to be the list")
+        with archive.open(names[0]) as lines:
+            for line in io.TextIOWrapper(lines, encoding="utf-8", errors="replace"):
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 4 or not parts[3].strip():
+                    continue  # a code without a region says nothing here
+                prefix = postcode_prefix(parts[0], parts[1])
+                if re.fullmatch(r"[A-Z]{2}", parts[0]) and re.fullmatch(r"[0-9A-Z]{1,3}", prefix):
+                    key = f"{parts[0]}|{prefix}"
+                    counts.setdefault(key, collections.Counter())[parts[3].strip()] += 1
+    table = {}
+    for key in sorted(counts):
+        region, most = min(counts[key].items(), key=lambda pair: (-pair[1], pair[0]))
+        table[key] = [region, max(0.01, round(most / sum(counts[key].values()), 2))]
+    if len(table) < least:
+        raise ValueError(f"{len(table)} beginnings of postcodes: not the whole list")
+    return table
+
+
+def postcode_region_text(table):
+    """One beginning a line, so that a later state of the table shows as a readable diff."""
+    return "{\n" + ",\n".join(f"{json.dumps(key)}: {json.dumps(row, ensure_ascii=False)}"
+                               for key, row in table.items()) + "\n}\n"
+
+
+def build_postcode_region(path=None):
+    table = _source(path, GEONAMES_POSTCODES_URL, "geonames_postcodes_allCountries.zip",
+                    postcode_region_table)
+    name = "postcode_region.json"
+    with open(os.path.join(DATA, name), "w", encoding="utf-8") as handle:
+        handle.write(postcode_region_text(table))
+    countries = len({key[:2] for key in table})
+    print(f"{name}: {len(table)} beginnings in {countries} countries", flush=True)
+    SOURCES[name] = {
+        "source": "country and first three characters of a postcode -> [first-order region "
+                  "(state, province) with most of the postcodes that begin so, its share], "
+                  f"{len(table)} beginnings in {countries} countries, from the postal code "
+                  "file of GeoNames (allCountries.zip, fetched 2026-12-24); place names "
+                  "below the region and coordinates left out. Read by `clues/countries.py`",
+        "licence": "CC BY 4.0, https://www.geonames.org/"}
+
+
+def build_plate_region(path=None):
+    table, state = _source(path, KFZ250_URL, "kfz250.utm32s.csv.zip", plate_region_table)
     name = "plate_region.json"
     with open(os.path.join(DATA, name), "w", encoding="utf-8") as handle:
         handle.write(plate_region_text({"DE": table}))
@@ -562,6 +645,7 @@ BUILDERS = {
     "guidebook": build_guidebook, "image_clue": build_image_clue,
     "driving_side": build_driving_side,
     "demonyms": build_demonyms, "plate_region": build_plate_region,
+    "postcode_region": build_postcode_region,
 }
 
 

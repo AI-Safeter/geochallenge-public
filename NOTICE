@@ -9,6 +9,10 @@ Bundled data
   https://www.geonames.org/
 - data/clues/*.json: see data/clues/SOURCES.md for each table's source and
   licence (for example ODbL-1.0, LGPL-2.1 package data, CC BY 4.0).
+- data/clues/postcode_region.json (the region behind the first three characters of a
+  postcode, 93 countries): GeoNames postal code data, CC BY 4.0, https://www.geonames.org/ .
+  Changed: reduced to country, beginning of the code, region name and share; place names
+  and coordinates left out.
 - data/clues/plate_region.json (German plate codes and their districts, table KFZ250,
   state 11.01.2022): © Bundesamt für Kartographie und Geodäsie 2026, Datenquelle:
   Kraftfahrt-Bundesamt, http://www.bkg.bund.de . Datenlizenz Deutschland - Namensnennung -

@@ -174,6 +174,65 @@ class TestPlateRegionFile(unittest.TestCase):
                 self.assertNotIn("districts", match(text), text)
 
 
+class TestPostcodeRegionBuilder(unittest.TestCase):
+    """tools/build_clue_tables.py reads the postcode file of GeoNames; here a made-up one."""
+
+    @classmethod
+    def setUpClass(cls):
+        TestPlateRegionBuilder.setUpClass.__func__(cls)
+
+    def archive(self, rows, name="allCountries.txt"):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as made:
+            made.writestr(name, "".join("\t".join(row) + "\n" for row in rows))
+        return buffer.getvalue()
+
+    ROWS = [["DE", "80331", "a place", "Glenmoor", "G", "", "", "", "", "1.5", "2.5", "4"],
+            ["DE", "80335", "a place", "Glenmoor", "G", "", "", "", "", "1.5", "2.5", "4"],
+            ["DE", "80399", "a place", "Oakford", "O", "", "", "", "", "1.5", "2.5", "4"],
+            ["DE", "10115", "a place", "", "", "", "", "", "", "1.5", "2.5", "4"],  # no region
+            ["FR", "1ab 2cd", "a place", "Lindenau", "L", "", "", "", "", "1.5", "2.5", "4"],
+            ["FR", "1A-B9", "a place", "Lindenau", "L", "", "", "", "", "1.5", "2.5", "4"],
+            ["LV", "LV-1001", "a place", "Kelmora", "K", "", "", "", "", "1.5", "2.5", "4"],
+            ["IT", "12", "a place", "Fortville", "F", "", "", "", "", "1.5", "2.5", "4"],
+            ["a broken line"]]
+
+    def test_the_region_with_most_codes_of_each_beginning_and_no_point(self):
+        table = self.tool.postcode_region_table(self.archive(self.ROWS), least=4)
+        self.assertEqual(table, {"DE|803": ["Glenmoor", 0.67], "FR|1AB": ["Lindenau", 1.0],
+                                 "IT|12": ["Fortville", 1.0], "LV|100": ["Kelmora", 1.0]})
+        self.assertEqual(list(table), sorted(table))
+
+    def test_the_builder_and_the_reader_cut_a_code_alike(self):
+        from geochallenge.clues import countries
+        for code, written in (("DE", "803 31"), ("FR", "1a-b 9"), ("LV", "LV-1001"),
+                              ("LV", "lv 1001"), ("IT", "12"), ("DE", " 8 "), ("DE", "")):
+            self.assertEqual(self.tool.postcode_prefix(code, written),
+                             countries.postcode_prefix(code, written), (code, written))
+        self.assertEqual(countries.postcode_prefix("LV", "LV-1001"), "100")
+
+    def test_one_beginning_a_line_that_json_reads_back(self):
+        table = self.tool.postcode_region_table(self.archive(self.ROWS), least=4)
+        text = self.tool.postcode_region_text(table)
+        self.assertEqual(json.loads(text), table)
+        self.assertEqual(text.splitlines()[1], '"DE|803": ["Glenmoor", 0.67],')
+        self.assertEqual(len(text.splitlines()), 6)
+
+    def test_what_is_not_the_whole_file_is_refused(self):
+        for raw in (b"<html>not found</html>", self.archive(self.ROWS, name="other.txt"),
+                    self.archive(self.ROWS)):  # too few beginnings to be the whole table
+            with self.assertRaises(ValueError):
+                self.tool.postcode_region_table(raw)
+        twice = io.BytesIO()
+        with zipfile.ZipFile(twice, "w") as made:
+            for folder in ("a", "b"):
+                made.writestr(f"{folder}/allCountries.txt", "\t".join(self.ROWS[0]) + "\n")
+        with self.assertRaises(ValueError):
+            self.tool.postcode_region_table(twice.getvalue(), least=1)
+        with mock.patch.object(self.tool, "POSTCODE_FILE_MAX", 40), self.assertRaises(ValueError):
+            self.tool.postcode_region_table(self.archive(self.ROWS), least=4)
+
+
 class TestPlateRegionBuilder(unittest.TestCase):
     """tools/build_clue_tables.py reads the official zip; here a made-up one."""
 

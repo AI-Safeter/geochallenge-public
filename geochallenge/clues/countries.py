@@ -27,6 +27,12 @@ FACT_TABLES = {
     "driving_side": "driving_side.json",
 }
 
+POSTCODE_REGIONS_MAX = 5  # regions told for one postcode: its format fits many countries
+POSTCODE_REGIONS_NOTE = (
+    "the first-order region (state, province) where most known postcodes that begin like "
+    "this lie, country by country: a lead only if the country is right; `geocode-name "
+    "\"REGION, COUNTRY\"` gives its point")
+
 _TABLES = {}
 
 
@@ -38,6 +44,29 @@ def table(name):
         except (OSError, ValueError):
             _TABLES[name] = {}
     return _TABLES[name]
+
+
+def postcode_prefix(code, written):
+    """The beginning of a postcode as data/clues/postcode_region.json keys it: its first
+    three characters without spaces and dashes, in capitals; a Latvian code without its LV.
+    tools/build_clue_tables.py cuts the same way (a test holds the two together)."""
+    text = re.sub(r"[\s-]+", "", str(written or "")).upper()
+    if code == "LV" and text.startswith("LV"):
+        text = text[2:]
+    return text[:3]
+
+
+def postcode_regions(written, codes):
+    """[{"code", "region", "share"}] for the countries of ``codes``, in their order, whose
+    postcodes with this beginning the table knows: the first-order region most of them lie
+    in and the share of them that do. It says where in a country, never which country."""
+    regions, found = table("postcode_region.json"), []
+    for code in codes:
+        row = regions.get(f"{code}|{postcode_prefix(code, written)}")
+        if (isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)
+                and isinstance(row[1], (int, float))):
+            found.append({"code": code, "region": row[0], "share": row[1]})
+    return found
 
 
 def country_names():
@@ -262,7 +291,7 @@ def clues_to_countries(facts):
     by_code = {code: name for name, code in names.items()}
     scores, matched = {}, {}
     no_coverage, matched_nothing = [], []
-    used = []
+    used, postcodes = [], []
     for fact_type, value in facts:
         fact_type = (fact_type or "").strip().lower().replace("-", "_")
         label = f"{fact_type}={value}"
@@ -278,12 +307,19 @@ def clues_to_countries(facts):
             area = phone_area(value)
             if area:
                 entry["area"] = area  # the brain can geocode-name it
+        if fact_type == "postcode":
+            postcodes.append((entry, value, codes))
         used.append(entry)
         weight = math.log(N_COUNTRIES / max(len(codes), 1))
         for code in codes:
             scores[code] = scores.get(code, 0.0) + weight
             matched.setdefault(code, []).append(label)
     ranking = sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))
+    for entry, value, codes in postcodes:  # after the ranking: the regions move no country
+        regions = postcode_regions(value, [code for code, _ in ranking if code in codes])
+        if regions:
+            entry.update(regions=regions[:POSTCODE_REGIONS_MAX],
+                         regions_note=POSTCODE_REGIONS_NOTE)
     return {"facts": used, "ranking": [
         {"country": by_code.get(code, code), "code": code,
          "score": round(score, 3), "facts": matched.get(code, [])}

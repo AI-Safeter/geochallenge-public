@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import unittest
+import unittest.mock
 
 from geochallenge.cli import build_parser
 from geochallenge.clues import countries
@@ -60,6 +61,81 @@ class TestClueTables(unittest.TestCase):
             self.skipTest("phonenumbers is installed by setup.sh into .cache/pylib")
         result = clues_to_countries([["phone", "+51 82"]])
         self.assertEqual(result["facts"][0].get("area"), "Madre de Dios")
+
+    # --- the region behind the first characters of a postcode -------------------------------
+
+    REGIONS = {"DE|803": ["Glenmoor", 1.0], "FR|803": ["Oakford", 0.67],
+               "IT|803": ["Kelmora", 0.9], "DE|1AB": ["Lindenau", 1.0]}
+
+    def _with_regions(self, rows):
+        saved = countries._TABLES.get("postcode_region.json")
+        countries._TABLES["postcode_region.json"] = rows
+        self.addCleanup(lambda: countries._TABLES.__setitem__("postcode_region.json", saved)
+                        if saved is not None
+                        else countries._TABLES.pop("postcode_region.json", None))
+
+    def test_a_postcode_names_the_region_of_its_first_three_characters(self):
+        self._with_regions(self.REGIONS)
+        fact, = clues_to_countries([["postcode", "80331"]])["facts"]
+        self.assertEqual(fact["regions"], [  # in the order of the ranking, here by code
+            {"code": "DE", "region": "Glenmoor", "share": 1.0},
+            {"code": "FR", "region": "Oakford", "share": 0.67},
+            {"code": "IT", "region": "Kelmora", "share": 0.9}])
+        self.assertIn("only if the country is right", fact["regions_note"])
+        self.assertIn('geocode-name "REGION, COUNTRY"', fact["regions_note"])
+        self.assertEqual(list(fact)[-2:], ["regions", "regions_note"])
+
+    def test_the_regions_follow_the_ranking_and_are_few(self):
+        self._with_regions(self.REGIONS)
+        result = clues_to_countries([["postcode", "80331"], ["domain", ".fr"]])
+        fact = next(row for row in result["facts"] if row["fact"].startswith("postcode"))
+        self.assertEqual([row["code"] for row in fact["regions"]], ["FR", "DE", "IT"])
+        with unittest.mock.patch.object(countries, "POSTCODE_REGIONS_MAX", 2):
+            fact, = clues_to_countries([["postcode", "80331"]])["facts"]
+        self.assertEqual([row["code"] for row in fact["regions"]], ["DE", "FR"])
+
+    def test_the_regions_move_no_country(self):
+        """The region says where in a country, never which country: scores stay."""
+        facts = [["postcode", "80331"], ["domain", ".fr"], ["postcode", "1AB 2CD"]]
+        self._with_regions({})
+        before = clues_to_countries(facts)
+        self.assertFalse(any("regions" in row for row in before["facts"]))
+        self._with_regions(self.REGIONS)
+        after = clues_to_countries(facts)
+        self.assertTrue(any("regions" in row for row in after["facts"]))
+        for row in after["facts"]:
+            row.pop("regions", None), row.pop("regions_note", None)
+        self.assertEqual(after, before)
+        alone = clues_to_countries([["postcode", "80331"]])  # one fact: every country it fits
+        self.assertEqual(len({row["score"] for row in alone["ranking"]}), 1)  # scores alike
+
+    def test_a_postcode_as_written_and_one_the_table_does_not_know(self):
+        self._with_regions(self.REGIONS)
+        for written in ("80331", "803 31", "803-31", " 80331 "):
+            self.assertEqual(countries.postcode_regions(written, ["DE"]),
+                             [{"code": "DE", "region": "Glenmoor", "share": 1.0}], written)
+        self.assertEqual(countries.postcode_regions("1ab 2cd", ["DE", "FR"]),
+                         [{"code": "DE", "region": "Lindenau", "share": 1.0}])
+        for written, codes in (("99999", ["DE"]), ("80331", ["AT"]), ("80", ["DE"]), ("", ["DE"]),
+                               ("80331", [])):
+            self.assertEqual(countries.postcode_regions(written, codes), [], written)
+        self._with_regions({"DE|803": "not a row", "FR|803": ["Oakford"], "IT|803": [7, 1.0]})
+        self.assertEqual(countries.postcode_regions("80331", ["DE", "FR", "IT"]), [])
+        fact, = clues_to_countries([["postcode", "99999"]])["facts"]
+        self.assertNotIn("regions", fact)
+
+    def test_the_shipped_table_of_regions(self):
+        countries._TABLES.pop("postcode_region.json", None)
+        shipped = countries.table("postcode_region.json")
+        self.assertGreater(len(shipped), 20000)
+        for key, row in shipped.items():
+            code, _, prefix = key.partition("|")
+            self.assertRegex(code, r"^[A-Z]{2}$", key)
+            self.assertRegex(prefix, r"^[0-9A-Z]{1,3}$", key)
+            self.assertEqual(len(row), 2, key)  # a name and a share: no coordinates
+            self.assertTrue(isinstance(row[0], str) and row[0].strip(), key)
+            self.assertTrue(0 < row[1] <= 1, key)
+        self.assertEqual(countries.postcode_regions("80331", ["DE"])[0]["code"], "DE")
 
     # guidebook.json is not shipped (unclear rights): the search runs on a tiny stand-in
     GUIDEBOOK = [
