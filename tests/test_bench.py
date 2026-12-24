@@ -812,6 +812,160 @@ class TestScore(unittest.TestCase):
                 json.dump({"set": "osv5m"}, handle)
             self.score(baseline="b1")
 
+    def set_sources(self, sources):
+        """Rewrite the answers with these ``source`` values, in id order (None: no key)."""
+        for sid, source in zip(sorted(self.truth), sources):
+            self.truth[sid].pop("source", None)
+            if source is not None:
+                self.truth[sid]["source"] = source
+        with open(sets.truth_path("dev", self.root), "w") as handle:
+            json.dump(self.truth, handle)
+
+    def test_a_one_source_set_prints_no_table_per_source(self):
+        self.make_run()
+        plain, before = self.score(write=False)  # answers without any `source`
+        self.assertEqual(list(plain["by_source"]), ["unknown"])
+        self.set_sources(["Fortville frames"] * len(self.truth))
+        summary, report = self.score()
+        self.assertEqual(report, before)
+        self.assertNotIn("By source", report)
+        self.assertEqual(list(summary["by_source"]), ["Fortville frames"])
+        self.assertEqual(summary["by_source"]["Fortville frames"],
+                         dict(summary["headline"], n_run=len(summary["rows"])))
+        self.assertEqual({key: value for key, value in summary.items() if key != "by_source"},
+                         {key: value for key, value in plain.items() if key != "by_source"})
+        with open(os.path.join(score.examiner_dir("dev", "r1", self.root),
+                               "report.md")) as handle:
+            self.assertNotIn("By source", handle.read())
+
+    def test_per_source_block_reuses_aggregate_and_keeps_the_other_keys(self):
+        self.make_run()
+        plain, _ = self.score(write=False)
+        sids = sorted(self.truth)
+        self.set_sources(["Fortville frames"] * 5 + ["Kelmora cams", "Kelmora  cams\n"]
+                         + ["Kelmora cams"] * 2 + ["Glenmoor", 7])
+        summary, report = self.score()
+        groups = summary["by_source"]
+        # the tenth image was not run, the last one's source is no text: one fixed label
+        self.assertEqual(list(groups), ["Fortville frames", "Kelmora cams", "unknown"])
+        self.assertEqual([score.source_label(answer) for answer in (None, {}, {"source": " "})],
+                         ["unknown"] * 3)  # no answer on record, no source, a blank one
+        self.assertEqual({key: value for key, value in summary.items() if key != "by_source"},
+                         {key: value for key, value in plain.items() if key != "by_source"})
+        rows = summary["rows"]
+        self.assertNotIn("source", rows[0])
+        for label, members in (("Fortville frames", sids[:5]), ("Kelmora cams", sids[5:9]),
+                               ("unknown", sids[10:])):
+            mine = [row for row in rows if row["sid"] in members]
+            self.assertEqual(groups[label], dict(score.aggregate(mine), n_run=len(mine)))
+        self.assertEqual([(group["n_run"], group["n_valid"]) for group in groups.values()],
+                         [(5, 5), (4, 1), (1, 0)])
+        self.assertEqual(sum(group["n_valid"] for group in groups.values()),
+                         summary["headline"]["n_valid"])
+        self.assertEqual(groups["unknown"]["confirmed"]["false_sids_all_runs"], sids[10:])
+        self.assertEqual(groups["unknown"]["geoscore_mean"], None)
+        examiner = score.examiner_dir("dev", "r1", self.root)
+        with open(os.path.join(examiner, "report.md")) as handle:
+            exact = handle.read()
+        head = ("| source | run | valid | median km | <= 0.1 km | <= 1 km | <= 25 km | "
+                "<= 200 km | <= 750 km | <= 2500 km | GeoScore mean | country | "
+                "LEAD radius holds the answer | FALSE CONFIRMED |")
+        for text in (exact, report):
+            self.assertEqual(text.count("## By source"), 1)
+            self.assertEqual(text.count(head), 1)
+        # one table: the whole set, then a row per source, the count beside each number
+        table = exact[exact.index(head):exact.index("## Invalid runs")].splitlines()
+        self.assertEqual([line.split(" | ")[0] for line in table[2:5 + 1]],
+                         ["| all", "| Fortville frames", "| Kelmora cams", "| unknown"])
+        self.assertEqual(table[2], "| all | 10 | 6 | 49.9 (n=5) | 16.7% (n=6) | 16.7% (n=6) | "
+                         "33.3% (n=6) | 66.7% (n=6) | 83.3% (n=6) | 83.3% (n=6) | "
+                         "3808.07 (n=6) | 66.7% (n=6) | 50.0% (n=2) | 2 (n=3) |")
+        self.assertEqual(table[3], "| Fortville frames | 5 | 5 | 49.9 (n=5) | 20.0% (n=5) | "
+                         "20.0% (n=5) | 40.0% (n=5) | 80.0% (n=5) | 100.0% (n=5) | "
+                         "100.0% (n=5) | 4569.68 (n=5) | 80.0% (n=5) | 50.0% (n=2) | 2 (n=3) |")
+        self.assertEqual(table[4], "| Kelmora cams | 4 | 1 | - (n=0) | 0.0% (n=1) | "
+                         "0.0% (n=1) | 0.0% (n=1) | 0.0% (n=1) | 0.0% (n=1) | 0.0% (n=1) | "
+                         "0.0 (n=1) | 0.0% (n=1) | - (n=0) | 0 (n=0) |")
+        self.assertEqual(table[5], "| unknown | 1 | 0 | - (n=0) | - (n=0) | - (n=0) | "
+                         "- (n=0) | - (n=0) | - (n=0) | - (n=0) | - (n=0) | - (n=0) | "
+                         "- (n=0) | 0 (n=0) |")
+        self.assertNotIn("withheld", "\n".join(table))
+        # next to the runs: a source without any image with a point withholds only its own
+        # median and score means, and no source names its images
+        with open(os.path.join(sets.run_dir("r1", self.root), "summary.json")) as handle:
+            public = json.load(handle)
+        self.assertEqual(list(public["by_source"]), list(groups))
+        for label, group in public["by_source"].items():
+            self.assertEqual("withheld" in group, label != "Fortville frames", label)
+            self.assertNotIn("in every source", group.get("withheld", ""))
+            self.assertEqual(group["accuracy"], groups[label]["accuracy"])
+            self.assertEqual(group["n_run"], groups[label]["n_run"])
+            self.assertEqual(group["confirmed"]["count"], groups[label]["confirmed"]["count"])
+            self.assertFalse(any("sids" in key for key in group["confirmed"]), label)
+        self.assertEqual(public["by_source"]["Fortville frames"]["geoscore_mean"],
+                         round(groups["Fortville frames"]["geoscore_mean"]))
+        self.assertFalse(any("source" in row for row in public["rows"]))
+        self.assertNotIn("in every source", report)
+        self.assertNotIn("4569.68", report + json.dumps(public["by_source"]))
+        for sid in sids:  # which image is of which source is not told next to the runs
+            self.assertNotIn(sid, json.dumps(public["by_source"]))
+
+    def test_a_source_of_a_few_points_withholds_the_means_of_every_source(self):
+        """The whole set's mean less the other sources' would give its own."""
+        for i, sid in enumerate(sorted(self.truth)[:10]):
+            self.image("r7", sid, "LEAD", km=30.0 + i, radius=100.0)
+        with open(os.path.join(sets.run_dir("r7", self.root), "manifest.json"), "w") as handle:
+            json.dump({"set": "dev", "sessions": [{"args": {"max_steps": 12}}]}, handle)
+        self.set_sources(["Oakford walks"] * 7 + ["Lindenau frames"] * 3)
+        summary, report = self.score(name="r7")
+        with open(os.path.join(sets.run_dir("r7", self.root), "summary.json")) as handle:
+            public = json.load(handle)["by_source"]
+        self.assertEqual([group["n_answered"] for group in public.values()], [3, 7])
+        for label, group in public.items():
+            self.assertEqual((group["median_km"], group["geoscore_mean"],
+                              group["log_score_mean"]), (None, None, None), label)
+            self.assertIn("in every source", group["withheld"])
+        self.assertIn("in every source", report)
+        self.assertIsNotNone(summary["by_source"]["Oakford walks"]["geoscore_mean"])
+
+    def test_a_text_per_image_is_no_source_and_a_long_label_is_cut(self):
+        self.make_run()
+        self.set_sources([f"https://example.org/photo/{i}" for i in range(13)])
+        with mock.patch.object(score, "SOURCES_MAX", 9):  # the run has ten images
+            summary, report = self.score()
+        self.assertEqual(summary["by_source"], {})
+        self.assertNotIn("By source", report)
+        self.assertNotIn("example.org", report)
+        self.assertEqual(len(score.source_label({"source": "x" * 500})), 60)
+
+    def test_per_source_means_are_public_when_every_source_has_five_points(self):
+        for i, km in enumerate((0.5, 30.0, 30.0, 30.0, 30.0, 300.0, 300.0, 300.0, 300.0,
+                                300.0)):
+            self.image("r5", sorted(self.truth)[i], "LEAD", km=km, radius=100.0)
+        with open(os.path.join(sets.run_dir("r5", self.root), "manifest.json"), "w") as handle:
+            json.dump({"set": "dev", "sessions": [{"args": {"max_steps": 12}}]}, handle)
+        self.set_sources(["Oakford | walks"] * 5 + ["Lindenau frames"] * 5)
+        summary, report = self.score(name="r5")
+        exact = summary["by_source"]
+        with open(os.path.join(sets.run_dir("r5", self.root), "summary.json")) as handle:
+            public = json.load(handle)["by_source"]
+        self.assertEqual(list(public), ["Lindenau frames", "Oakford | walks"])
+        for label in public:
+            self.assertNotIn("withheld", public[label])
+            self.assertEqual(public[label]["geoscore_mean"],
+                             round(exact[label]["geoscore_mean"]))
+            self.assertNotEqual(public[label]["geoscore_mean"], exact[label]["geoscore_mean"])
+        self.assertEqual((public["Oakford | walks"]["median_km"],
+                          public["Lindenau frames"]["median_km"]), (30, 300))
+        self.assertIn("| Lindenau frames | 5 | 5 | 300 (n=5) | 0.0% (n=5) | 0.0% (n=5) | "
+                      "0.0% (n=5) | 0.0% (n=5) | 100.0% (n=5) | 100.0% (n=5) | "
+                      f"{public['Lindenau frames']['geoscore_mean']} (n=5) | ", report)
+        self.assertIn("| Oakford \\| walks | 5 | 5 | 30.0 (n=5) | 0.0% (n=5) | 20.0% (n=5) | "
+                      "20.0% (n=5) | 100.0% (n=5) |", report)  # a `|` cannot split the row
+        self.assertIn("(n=5) | 100.0% (n=5) | 100.0% (n=5) | 0 (n=0) |", report)  # country, radius
+        self.assertIn("(n=5) | 0.0% (n=5) | 0.0% (n=5) | 0 (n=0) |", report)
+        self.assertNotIn("withheld", report)
+
     def test_territory_label_matches_the_sovereign_code(self):
         def country(lat, lon):
             return "us"  # Nominatim names the sovereign state, the label the territory

@@ -8,7 +8,9 @@ Reads ``truth.json``, every image's ``final.json``, ``agent/trace.jsonl``, ``age
   each image's final.json, so they give distance bands only: no per-image km, GeoScore or
   log score (each inverts to the exact distance, and two or three runs would trilaterate
   the answer). The median and the score means are rounded, and withheld below 5 valid
-  images with a point, where they give one image's distance away.
+  images with a point, where they give one image's distance away. The same headline per
+  ``source`` of the answers (``by_source``) withholds them for every source when one
+  source is that small.
 - The exact figures go next to the answers, examiner only:
   ``<answers folder>/scores/RUN/summary.json`` and ``report.md``.
 
@@ -37,6 +39,9 @@ CONFIRM_BAND_KM = 5.0  # the 1-5 km part of the false CONFIRMED answers is repor
 BANDS_KM = (0.1, 1, 5, 25, 200, 750, 2500)
 PUBLIC_MIN_N = 5  # fewer valid images: the median and score means are one image's distance
 EXACT_ROW_KEYS = ("km", "geoscore", "log_score")
+UNKNOWN_SOURCE = "unknown"  # the group of an answer without a `source` text
+SOURCE_LABEL_MAX = 60  # characters of a source that are told
+SOURCES_MAX = 12  # more labels than this are no sources of a set (a text per image): no split
 LOG_SCORE_KM = 20000.0
 BRAIN_PHASES = ("thought", "parse_error", "estimate")  # the first look is a call too
 TOOLS_WARNING = re.compile(r"\[(?:opencode|claude)\] WARNING: .* ran tools (\[[^\]]*\])")
@@ -337,6 +342,25 @@ def aggregate(rows):
     }
 
 
+def source_label(answer):
+    """An answer's ``source`` on one line; ``unknown`` when it has none."""
+    source = answer.get("source") if isinstance(answer, dict) else None
+    label = " ".join(source.split()) if isinstance(source, str) else ""
+    return label[:SOURCE_LABEL_MAX] or UNKNOWN_SOURCE
+
+
+def by_source(rows, truth):
+    """``aggregate`` of the rows of each source, plus ``n_run``: its scored images. {} when
+    the answers name more than SOURCES_MAX: that is a text per image, not a set's sources."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(source_label(truth.get(row["sid"])), []).append(row)
+    if len(groups) > SOURCES_MAX:
+        return {}
+    return {label: dict(aggregate(groups[label]), n_run=len(groups[label]))
+            for label in sorted(groups)}
+
+
 def _binomial_p(a, b):
     """Two-sided exact sign test on the discordant counts (McNemar, exact)."""
     n = a + b
@@ -426,6 +450,23 @@ def public_headline(head):
     return out
 
 
+def public_by_source(groups):
+    """The public headline of each source, without the ids of its images (which image is of
+    which source is not told next to the runs). One source with 1 to 4 images with a point
+    withholds the median and score means of every source: the whole set's mean less the
+    other sources' would give its own. A source without any gives nothing away."""
+    out = {label: public_headline(head) for label, head in groups.items()}
+    for head in out.values():
+        head["confirmed"] = {key: value for key, value in head["confirmed"].items()
+                             if key not in ("false_sids", "false_sids_all_runs")}
+    if any(0 < head["n_answered"] < PUBLIC_MIN_N for head in groups.values()):
+        for head in out.values():
+            head.update(median_km=None, geoscore_mean=None, log_score_mean=None,
+                        withheld=f"median km and score means need >= {PUBLIC_MIN_N} valid "
+                                 "images with a point in every source")
+    return out
+
+
 def public_paired(pair):
     out = copy.deepcopy(pair)
     out["per_image"] = [{"sid": item["sid"], "verdict": item["verdict"],
@@ -448,8 +489,10 @@ def _with_point(pair):
 def public_summary(summary):
     """The summary that may be written next to the runs and printed."""
     out = {key: value for key, value in summary.items()
-           if key not in ("rows", "headline", "baseline")}
+           if key not in ("rows", "headline", "baseline", "by_source")}
     out["headline"] = public_headline(summary["headline"])
+    if "by_source" in summary:
+        out["by_source"] = public_by_source(summary["by_source"])
     out["rows"] = [public_row(row) for row in summary["rows"]]
     if summary.get("baseline"):
         out["baseline"] = {"run": summary["baseline"]["run"],
@@ -473,6 +516,36 @@ def _pct(value):
 def _distance(row, key="km", band="band"):
     """A row's distance as written: exact km in the examiner copy, else its band."""
     return _km(row[key]) if key in row else row.get(band) or "-"
+
+
+def _source_lines(head, n_run, groups):
+    """The whole set, then each source, as rows of one table; ``n`` is the number of images
+    behind a figure."""
+    def cells(label, group, run):
+        conf, lead, mean = group["confirmed"], group["lead"], group["geoscore_mean"]
+        return ([label.replace("|", "\\|"), run, group["n_valid"],
+                 f"{_km(group['median_km'])} (n={group['n_answered']})"]
+                + [f"{_pct(share)} (n={group['n_valid']})"
+                   for share in group["accuracy"].values()]
+                + [f"{'-' if mean is None else mean} (n={group['n_valid']})",
+                   f"{_pct(group['country_accuracy'])} (n={group['country_known']})",
+                   f"{_pct(lead['coverage'])} (n={lead['with_radius']})",
+                   f"{conf['false_over_1km']} (n={conf['count']})"])
+    titles = (["source", "run", "valid", "median km"]
+              + [f"<= {t} km" for t in head["accuracy"]]
+              + ["GeoScore mean", "country", "LEAD radius holds the answer",
+                 "FALSE CONFIRMED"])
+    table = [cells("all", head, n_run)] + [cells(label, group, group["n_run"])
+                                           for label, group in groups.items()]
+    lines = ["## By source (valid images only)", "",
+             "n = the images behind a figure: answered with a point (median), valid "
+             "(accuracy, GeoScore), with a known country, LEADs with a radius, CONFIRMED.", "",
+             f"| {' | '.join(titles)} |", "|" + "---|" * len(titles)]
+    lines += [f"| {' | '.join(str(cell) for cell in row)} |" for row in table]
+    withheld = sorted({group["withheld"] for group in groups.values()
+                       if group.get("withheld")})
+    return lines + [""] + ([f"Withheld per source: {'; '.join(withheld)}.", ""]
+                           if withheld else [])
 
 
 def render(set_name, name, summary, manifest, exact=False):
@@ -533,6 +606,9 @@ def render(set_name, name, summary, manifest, exact=False):
               f"| seconds median / mean | {head['seconds_median']} / {head['seconds_mean']} |",
               f"| brain calls mean | {head['brain_calls_mean']} |",
               f"| brain cost (all runs) | ${head['brain_cost_usd']:.4f} |", ""]
+    groups = summary.get("by_source") or {}
+    if len(groups) > 1:  # a set of one source prints its headline alone
+        lines += _source_lines(head, len(rows), groups)
     invalid = [row for row in rows if not row["valid"]]
     if invalid:
         lines += ["## Invalid runs (excluded from the headline)", ""]
@@ -655,7 +731,8 @@ def score_run(set_name, name, root=None, baseline=None, countries=True, country_
     summary = {"run": name, "set": set_name, "images_in_set": len(rows) + len(not_run),
                "not_run": not_run, "headline": aggregate(rows), "rows": rows,
                "commit": manifest.get("commit"), "dirty": manifest.get("dirty"),
-               "mixed_commits": manifest.get("mixed_commits")}
+               "mixed_commits": manifest.get("mixed_commits"),
+               "by_source": by_source(rows, truth)}
     if baseline:
         base_rows, _base_not_run, _ = score_rows(set_name, baseline, truth, root, country_of)
         summary["baseline"] = {"run": baseline, "headline": aggregate(base_rows),

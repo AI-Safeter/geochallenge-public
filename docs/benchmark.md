@@ -54,3 +54,15 @@ measures the brain and the tools without it.
   verdict, or the query copy is not the set's image (a rebuilt set), are listed and kept
   out of the headline; a point-less answer is a miss at every distance. `--baseline` adds
   a paired comparison (discordant counts, exact sign test).
+  **Per source**: `summary.json` holds the same headline for each `source` named in the
+  answers under `by_source`, with `n_run`, the images of that source that were run; an
+  answer without a `source` counts as `unknown`. When the run has more than one source,
+  the report adds one table, the whole set and then one row per source: images run and
+  valid, median km, accuracy within each distance, GeoScore mean, country accuracy, how
+  often a LEAD's radius holds the answer and false CONFIRMED, each figure with the number
+  of images behind it (`n=`). Next to the runs, one source with 1 to 4 valid images with a
+  point withholds the median and score means of every source (the whole set's mean less
+  the other sources' would give its own), and no source names its images; the examiner
+  copy has them all. A source is a set's name: it is cut at 60 characters, and answers
+  with more than 12 different ones (a text per image) are not split. A set built here has
+  one source; the paired comparison is not split by source.
