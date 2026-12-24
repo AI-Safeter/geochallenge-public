@@ -78,7 +78,7 @@ model that `--look` names (in `locate` with another backend, its `--model`), see
 (or up to 8 photos of the place) once and gives its best guess as coordinates, how near it
 believes that is, and the other places it could be. That guess is the run's answer. Its
 radius is the model's own made a quarter wider, which held the true place for 905 of 1,100 new
-photos ([results](../README.md#results)). It is always a LEAD and stands until something
+photos ([results](results.md)). It is always a LEAD and stands until something
 better replaces it:
 
 - a CONFIRMED record, or the photo's own GPS position (`exif`), always does;
