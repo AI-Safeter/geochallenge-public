@@ -12,13 +12,16 @@ from .util import TILE_OVERLAP_MAX, box_share, emit, haversine_km
 
 
 def cmd_exif(args):
-    from .clues.exif import extract_preview, read
+    from .clues.exif import extract_preview, preview_differs, read
     result = read(args.image)
     if getattr(args, "out", None):
         try:
             result["preview"] = extract_preview(args.image, args.out)
         except OSError as exc:  # it replaces no file; the facts are told all the same
             result["preview_error"] = str(exc)
+        differs = preview_differs(args.image)
+        if differs:
+            result["preview_differs"] = differs
     return result, None
 
 

@@ -1,5 +1,15 @@
+import argparse
+import io
+import json
+import os
+import random
+import struct
+import tempfile
 import unittest
 
+from PIL import Image, ImageDraw, PngImagePlugin
+
+from geochallenge.clues import exif
 from geochallenge.clues.plate import match
 from geochallenge.clues.vocab import hint
 
@@ -42,6 +52,312 @@ class TestTriage(unittest.TestCase):
         result, _ = cmd_triage(args)
         self.assertEqual(result["ranking"][0]["country"], "Peru")
         self.assertEqual(len(result["evidence"]), 2)
+
+
+MARKERS = ("BYLINE-MARK", "CREDIT-MARK", "COPYRIGHT-MARK", "CONTACT-MARK", "SERIAL-MARK",
+           "CREATOR-MARK")
+XMP = """<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF>
+<rdf:Description rdf:about="" photoshop:City="Fortville" photoshop:Credit="CREDIT-MARK"
+  Iptc4xmpCore:CountryCode='XX' aux:SerialNumber="SERIAL-MARK">
+ <photoshop:State> Glenmoor &amp; Oakford&#27;[0m </photoshop:State>
+ <photoshop:Country>%s</photoshop:Country>
+ <Iptc4xmpCore:Location>Lindenau quay</Iptc4xmpCore:Location>
+ <dc:creator><rdf:Seq><rdf:li>CREATOR-MARK</rdf:li></rdf:Seq></dc:creator>
+ <dc:rights><rdf:Alt><rdf:li xml:lang="x-default">COPYRIGHT-MARK</rdf:li></rdf:Alt></dc:rights>
+ <dc:title>
+  <rdf:Alt><rdf:li xml:lang="x-default">Market square of Fortville</rdf:li></rdf:Alt></dc:title>
+ <dc:description><rdf:Alt><rdf:li xml:lang="x-default">%s</rdf:li></rdf:Alt></dc:description>
+</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>""" % ("Kelmora " * 40, "long " * 30)
+XMP_PLACE = {"city": "Fortville", "state": "Glenmoor & Oakford[0m",  # without the escape sign
+             "country": ("Kelmora " * 15).strip(), "location": "Lindenau quay",
+             "country_code": "XX"}  # the title and the description are free text: not read
+
+
+def iptc_block(*fields, data=b""):
+    """A JPEG APP13 segment whose IPTC block holds the (record, dataset, value) fields."""
+    data += b"".join(bytes([0x1C, record, dataset]) + struct.pack(">H", len(value)) + value
+                     for record, dataset, value in fields)
+    block = (b"Photoshop 3.0\0" + b"8BIM" + struct.pack(">HHI", 0x0404, 0, len(data)) + data
+             + b"\0" * (len(data) % 2))
+    return b"\xff\xed" + struct.pack(">H", len(block) + 2) + block
+
+
+IPTC = iptc_block(
+    (1, 90, b"\x1b%G"), (2, 90, b"Fortville"), (2, 92, b"Oakford\tquay\0"),
+    (2, 95, "Glenm\xf6\xf6r".encode("latin-1")), (2, 100, b"KEL"), (2, 101, "Kelm\xf6ra".encode()),
+    (2, 80, b"BYLINE-MARK"), (2, 110, b"CREDIT-MARK"), (2, 116, b"COPYRIGHT-MARK"),
+    (2, 118, b"CONTACT-MARK"), (2, 120, b"CREATOR-MARK"))
+IPTC_PLACE = {"city": "Fortville", "sublocation": "Oakford quay", "state": "Glenm\xf6\xf6r",
+              "country": "Kelm\xf6ra", "country_code": "KEL"}
+
+
+def scene(seed, size=(640, 480)):
+    """A picture with something in it: a flat one looks like every other flat one."""
+    rng = random.Random(seed)
+    picture = Image.new("RGB", size, (rng.randrange(256),) * 3)
+    draw = ImageDraw.Draw(picture)
+    for _ in range(12):
+        left, top = rng.randrange(size[0]), rng.randrange(size[1])
+        draw.rectangle((left, top, left + rng.randrange(40, 300), top + rng.randrange(40, 300)),
+                       fill=tuple(rng.randrange(256) for _ in range(3)))
+    return picture
+
+
+def jpeg_bytes(picture, **how):
+    buffer = io.BytesIO()
+    picture.save(buffer, "JPEG", **how)
+    return buffer.getvalue()
+
+
+class TestExifFileCheck(unittest.TestCase):
+    """Three more things a file can hold about where it was taken, and nothing for a file that
+    holds none of them."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def path(self, name, data=None):
+        path = os.path.join(self.folder, name)
+        if data is not None:
+            with open(path, "wb") as handle:
+                handle.write(data)
+        return path
+
+    def photo(self, name="a.jpg", segment=b"", **how):
+        """A small picture; `segment` goes into the header of a JPEG, and so does its XMP
+        packet (an older Pillow writes none into a JPEG)."""
+        path = self.path(name)
+        if name.endswith(".jpg") and "xmp" in how:
+            packet = b"http://ns.adobe.com/xap/1.0/\0" + how.pop("xmp")
+            segment += b"\xff\xe1" + struct.pack(">H", len(packet) + 2) + packet
+        Image.new("RGB", (64, 48), (90, 120, 150)).save(path, **how)
+        if segment:
+            with open(path, "rb") as handle:
+                data = handle.read()
+            self.path(name, data[:2] + segment + data[2:])
+        return path
+
+    def with_offsets(self, **offsets):
+        tags = {"original": 0x9011, "plain": 0x9010, "digitized": 0x9012}
+        block = Image.Exif()
+        for name, value in offsets.items():
+            block.get_ifd(0x8769)[tags[name]] = value
+        return exif.read(self.photo(exif=block))
+
+    def told(self, path, out=None):
+        from geochallenge.cli import cmd_exif
+        return cmd_exif(argparse.Namespace(image=path, out=out))[0]
+
+    def with_preview(self, picture, preview, name="p.jpg"):
+        """What `exif --out` tells of a JPEG of `picture` whose header holds `preview`."""
+        small = jpeg_bytes(preview, quality=30)
+        data = jpeg_bytes(picture, quality=90)
+        path = self.path(name, data[:2] + b"\xff\xe7" + struct.pack(">H", len(small) + 2) + small
+                         + data[2:])
+        return self.told(path, os.path.join(self.folder, "out-" + name))
+
+    # --- a file with none of the three ---------------------------------------------------------
+
+    def test_a_file_with_none_of_them_tells_what_it_told_before(self):
+        for name, kind in (("a.jpg", "JPEG"), ("a.png", "PNG"), ("a.webp", "WEBP")):
+            path = self.photo(name)
+            self.assertEqual(exif.read(path), {"image": path, "size": [64, 48], "format": kind})
+            self.assertEqual(list(self.told(path, os.path.join(self.folder, "o-" + name))),
+                             ["image", "size", "format", "preview"])
+        block = Image.Exif()
+        block[0x010F] = "Fortville Cameras"
+        block.get_ifd(0x8769).update({0x9003: "2026:08:02 10:00:00", 0xA405: 26})
+        block.get_ifd(0x8825).update({1: "N", 2: (10.0, 0.0, 0.0), 3: "E", 4: (20.0, 30.0, 0.0),
+                                      7: (8.0, 0.0, 0.0), 29: "2026:08:02"})
+        path = self.photo("camera.jpg", exif=block)
+        before = {  # what `exif` told of this file before it read any of the three
+            "image": path, "size": [64, 48], "format": "JPEG",
+            "camera_make": "Fortville Cameras", "datetime_original": "2026:08:02 10:00:00",
+            "focal_35mm": "26", "fov_h_deg": 67.3, "fov_source": "focal_35mm",
+            "gps": {"lat": 10.0, "lon": 20.5, "gps_datetime": "2026-08-02 08:00 UTC",
+                    "maps": "https://www.google.com/maps?q=10.0,20.5"},
+            "timezone_hint": "derive from datetime_original vs gps_datetime (UTC)"}
+        self.assertEqual(json.dumps(exif.read(path)), json.dumps(before))  # the order as well
+
+    def test_a_benchmark_frame_holds_none_of_them(self):
+        from geochallenge.bench import build
+        block = Image.Exif()
+        block.get_ifd(0x8769)[0x9011] = "+02:00"
+        full = self.photo(exif=block, xmp=XMP.encode(), segment=IPTC)
+        self.assertEqual(list(exif.read(full))[3:], ["offset_time_original", "timezone_hint",
+                                                     "utc_offset_band", "place_fields"])
+        with open(full, "rb") as handle:
+            frame = self.path("frame.jpg", build.reencode(handle.read()))
+        self.assertEqual(exif.read(frame), {"image": frame, "size": [64, 48], "format": "JPEG"})
+
+    def test_the_new_fields_change_nothing_the_agent_gathers(self):
+        from geochallenge.agent.loop import evidence_from
+        block = Image.Exif()
+        block.get_ifd(0x8769)[0x9011] = "+02:00"
+        block.get_ifd(0x8825).update({1: "N", 2: (10.0, 0.0, 0.0), 3: "E", 4: (20.0, 30.0, 0.0)})
+        bare = exif.read(self.photo("bare.jpg", exif=block))
+        full = exif.read(self.photo("full.jpg", exif=block, xmp=XMP.encode(), segment=IPTC))
+        self.assertEqual(set(full) - set(bare), {"place_fields"})
+        self.assertEqual(evidence_from("exif PHOTO", full), evidence_from("exif PHOTO", bare))
+        self.assertEqual(len(evidence_from("exif PHOTO", full)), 1)  # the GPS position, alone
+
+    # --- 1. the UTC offset as a band of longitudes ---------------------------------------------
+
+    def test_an_offset_gives_a_band_of_longitudes(self):
+        for offset, centre, west, east in (("+08:00", 120, 65, 140), ("+05:30", 83, 28, 103),
+                                           ("+05:45", 86, 31, 106), ("-03:30", -52, -107, -32),
+                                           ("+00:00", 0, -55, 20), ("-10:00", -150, 155, -130),
+                                           ("+13:00", -165, 140, -145), ("+0100", 15, -40, 35)):
+            band = exif.utc_offset_band(offset)
+            self.assertEqual((band["offset"], band["centre_lon"], band["west_lon"],
+                              band["east_lon"]), (offset, centre, west, east))
+            self.assertIn("not a location", band["note"])
+        for offset in ("", "   :  ", "+25:00", "+14:15", "-12:30", "+05:20", "0530", "+5", "east"):
+            self.assertIsNone(exif.utc_offset_band(offset), offset)
+
+    def test_the_band_holds_the_places_furthest_from_its_centre(self):
+        # wide countries on one time, daylight saving: clocks run up to 3.6 hours ahead of the sun
+        for offset, lon in (("+08:00", 73.5), ("+02:00", -9.3), ("-03:00", -73.6),
+                            ("-08:00", -165.4), ("-01:00", -69.2), ("+05:30", 97.4),
+                            ("-05:00", -61.3), ("+12:00", -169.6)):
+            band = exif.utc_offset_band(offset)
+            self.assertLess((lon - band["west_lon"]) % 360,
+                            (band["east_lon"] - band["west_lon"]) % 360, (offset, lon))
+            self.assertEqual((band["east_lon"] - band["west_lon"]) % 360, 75)
+
+    def test_the_band_follows_the_offset_the_file_holds(self):
+        told = self.with_offsets(original="+05:45", plain="+01:00", digitized="-03:00")
+        self.assertEqual((told["timezone_hint"], told["utc_offset_band"]["offset"]),
+                         ("+05:45", "+05:45"))
+        told = self.with_offsets(plain="+01:00", digitized="-03:00")  # the camera's, not the
+        self.assertEqual((told["timezone_hint"], told["utc_offset_band"]["centre_lon"]),
+                         ("+01:00", -45))  # file's last change; the hint stays as it was
+        told = self.with_offsets(plain="+01:00")
+        self.assertEqual(told["utc_offset_band"]["centre_lon"], 15)
+        told = self.with_offsets(digitized="-03:00")  # no hint before, none now: a new key only
+        self.assertEqual(list(told), ["image", "size", "format", "utc_offset_band"])
+        self.assertEqual(told["utc_offset_band"]["centre_lon"], -45)
+        self.assertEqual(list(self.with_offsets(digitized="   :  ")), ["image", "size", "format"])
+        told = self.with_offsets(original="   :  ")  # a camera that does not know
+        self.assertEqual(list(told), ["image", "size", "format", "offset_time_original",
+                                      "timezone_hint"])
+        told = self.with_offsets(original="   :  ", plain="+09:30")  # the hint stays as it was
+        self.assertEqual((told["timezone_hint"], told["utc_offset_band"]["offset"]),
+                         ("   :  ", "+09:30"))
+
+    # --- 2. place fields written into the file -------------------------------------------------
+
+    def test_place_fields_of_iptc_and_xmp_are_told_as_unverified(self):
+        told = exif.read(self.photo(xmp=XMP.encode(), segment=IPTC))
+        self.assertEqual(told["place_fields"], {
+            "note": "written into the file, unverified: a lead, never a confirmation",
+            "iptc": IPTC_PLACE, "xmp": XMP_PLACE})
+        self.assertEqual(list(told), ["image", "size", "format", "place_fields"])
+
+    def test_a_title_and_a_description_are_no_place_fields(self):
+        """A camera writes its default caption there, people write names: free text."""
+        packet = ("<rdf:Description><dc:description><rdf:Alt><rdf:li>%s</rdf:li></rdf:Alt>"
+                  "</dc:description><dc:title><rdf:Alt><rdf:li>%s</rdf:li></rdf:Alt></dc:title>"
+                  "</rdf:Description>")
+        for caption in ("CAMERA DEFAULT CAPTION", "Photo by NAME-MARK"):
+            told = exif.read(self.photo(xmp=(packet % (caption, caption)).encode()))
+            self.assertEqual(list(told), ["image", "size", "format"], caption)
+        self.assertNotIn("Market square", json.dumps(exif.read(self.photo(xmp=XMP.encode()))))
+
+    def test_the_first_value_that_says_something_is_told(self):
+        packet = '<rdf:Description photoshop:City="" /><rdf:Description photoshop:City="Oakford"/>'
+        self.assertEqual(exif.read(self.photo(xmp=packet.encode()))["place_fields"]["xmp"],
+                         {"city": "Oakford"})
+        block = iptc_block((2, 90, "S\x9cur \x93Kelmora\x94".encode("latin-1")))
+        self.assertEqual(exif.read(self.photo(segment=block))["place_fields"]["iptc"],
+                         {"city": "S\u0153ur \u201cKelmora\u201d"})  # Windows-1252, as written
+
+    def test_who_made_the_photo_is_never_told(self):
+        text = json.dumps(exif.read(self.photo(xmp=XMP.encode(), segment=IPTC)))
+        for marker in MARKERS:
+            self.assertIn(marker, IPTC.decode("latin-1") + XMP)  # the file holds it
+            self.assertNotIn(marker, text)
+
+    def test_a_png_a_webp_and_a_tiff(self):
+        note = PngImagePlugin.PngInfo()
+        note.add_itxt("XML:com.adobe.xmp", XMP)
+        for path in (self.photo("a.png", pnginfo=note), self.photo("a.webp", xmp=XMP.encode())):
+            self.assertEqual(exif.read(path)["place_fields"],
+                             {"note": exif.PLACE_NOTE, "xmp": XMP_PLACE}, path)
+        fields = b"\x1c\x02\x5a\0\x09Fortville\x1c\x02\x65\0\x07Kelmora"  # as in `iptc_block`
+        told = exif.read(self.photo("a.tif", tiffinfo={700: XMP.encode(), 33723: fields}))
+        self.assertEqual(told["place_fields"], {
+            "note": exif.PLACE_NOTE, "iptc": {"city": "Fortville", "country": "Kelmora"},
+            "xmp": XMP_PLACE})
+
+    def test_a_value_is_one_short_line_and_no_entity_is_expanded(self):
+        bomb = ('<!DOCTYPE x [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+                '<rdf:Description photoshop:City="&b;&b;" photoshop:State="a\x07b&#8238;c&#10;d"'
+                ' Xphotoshop:Country="Kelmora" photoshop:Country = "it&apos;s &quot;Kelmora&quot;">'
+                "<dc:title><rdf:Alt><rdf:li>%s</rdf:li></rdf:Alt></dc:title>" % ("t" * 121))
+        told = exif.read(self.photo(xmp=bomb.encode()))["place_fields"]["xmp"]
+        self.assertEqual(told, {"city": "&b;&b;", "state": "a b c d",
+                                "country": 'it\'s "Kelmora"'})
+        far = b"<x>" + b" " * 65536 + b'<rdf:Description photoshop:City="Fortville"/>'
+        told = exif.read(self.photo("far.webp", xmp=far))  # past the first 64 KB: not read
+        self.assertEqual(list(told), ["image", "size", "format"])
+        told = exif.read(self.photo("near.webp", xmp=far[1000:]))
+        self.assertEqual(told["place_fields"]["xmp"], {"city": "Fortville"})
+        long_city = self.photo("long.jpg", segment=iptc_block((2, 90, b"Fortville " * 50),
+                                                              (2, 101, b"")))
+        self.assertEqual(exif.read(long_city)["place_fields"]["iptc"],
+                         {"city": ("Fortville " * 12).strip()})
+
+    def test_a_damaged_block_costs_only_itself(self):
+        for data in (b"junk" * 5, b"\x1c\x02\x5a\xff\xffab"):  # no field; a field of 64 KB
+            told = exif.read(self.photo(segment=iptc_block(data=data), xmp=XMP.encode()))
+            self.assertEqual((told["size"], told["place_fields"]),
+                             ([64, 48], {"note": exif.PLACE_NOTE, "xmp": XMP_PLACE}))
+        told = exif.read(self.photo(segment=IPTC, xmp=bytes(range(256)) * 4))
+        self.assertEqual(told["place_fields"], {"note": exif.PLACE_NOTE, "iptc": IPTC_PLACE})
+
+    # --- 3. a preview that is not the picture --------------------------------------------------
+
+    def test_a_preview_of_the_same_picture_says_nothing(self):
+        for seed in range(6):
+            picture = scene(seed)
+            for size, quality in (((160, 120), 30), ((120, 90), 15)):
+                preview = Image.open(io.BytesIO(jpeg_bytes(picture.resize(size), quality=quality)))
+                told = self.with_preview(picture, preview, f"same{seed}-{quality}.jpg")
+                self.assertTrue(told["preview"].endswith("preview.jpg"))
+                self.assertNotIn("preview_differs", told, (seed, size))
+
+    def test_a_camera_preview_with_black_bars_says_nothing(self):
+        picture = scene(3, (720, 480))  # 3:2, its preview 4:3 with a bar above and below
+        preview = Image.new("RGB", (160, 120))
+        preview.paste(picture.resize((160, 107)), (0, 6))
+        self.assertNotIn("preview_differs", self.with_preview(picture, preview))
+
+    def test_a_preview_of_another_or_a_cropped_picture_is_told(self):
+        for seed in range(6):
+            picture = scene(seed)
+            cases = {"another": scene(seed + 50), "cropped": picture.crop((160, 120, 640, 480)),
+                     "square": picture.crop((80, 0, 560, 480))}
+            for name, shown in cases.items():
+                told = self.with_preview(shown, picture.resize((160, 120)), f"{name}{seed}.jpg")
+                self.assertRegex(told.get("preview_differs", ""),
+                                 "may have been cropped or edited after the camera wrote it",
+                                 (name, seed))
+        self.assertIn("shape", told["preview_differs"])  # the square one
+
+    def test_what_is_no_preview_is_not_compared(self):
+        picture = scene(1)
+        appended = self.path("appended.jpg", jpeg_bytes(picture) + jpeg_bytes(scene(2)))
+        told = self.told(appended, os.path.join(self.folder, "o1"))  # a gain or depth map
+        self.assertEqual(list(told), ["image", "size", "format", "preview"])
+        broken = self.path("broken.jpg", jpeg_bytes(picture)[:2] + b"\xff\xe7\0\x12"
+                           + b"\xff\xd8\xff no picture\xff\xd9" + jpeg_bytes(picture)[2:])
+        told = self.told(broken, os.path.join(self.folder, "o2"))
+        self.assertEqual(list(told), ["image", "size", "format", "preview"])
+        self.assertNotIn("preview_differs", self.told(self.photo()))  # without --out: not looked at
 
 
 if __name__ == "__main__":
