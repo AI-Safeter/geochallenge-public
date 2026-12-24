@@ -38,8 +38,9 @@ MORE = (
     Tool("shadow", "shadow", "The latitudes that fit a shadow: its length over the height of what "
          "throws it, its compass direction and the local time.", "shadow --date 2024-06-21 "
          "--time 14:00 --utc-offset 2 --bearing 0 --ratio 0.55", "free"),
-    Tool("street", "street", "Open street-level pictures near a point (Panoramax).",
-         "street --lat LAT --lon LON --radius 300", "low"),
+    Tool("street", "street", "Open street-level pictures near a point (Panoramax); with --out "
+         "their thumbnails are saved, at most 12.", "street --lat LAT --lon LON --radius 300 "
+         "--out {out}/street", "low"),
     Tool("refphotos", "refphotos", "Geotagged photos near a point (Wikimedia Commons, Camptocamp); "
          "with --out they are downloaded.", "refphotos --lat LAT --lon LON --radius-m 500 "
          "--limit 20 --out {out}/refphotos", "low"),

@@ -8,7 +8,7 @@
 | `ocr IMAGE` | text, script, language and plate boxes (RapidOCR) |
 | `crop IMAGE --box x0,y0,x1,y1 --scale 4 --output OUT` | zoom into a region |
 | `osm --lat --lon --radius --tag K=V [--named-only]` | OSM features around a point (bearing, distance, endpoint) |
-| `street --lat --lon [--radius]` | open street-level imagery (Panoramax) |
+| `street --lat --lon [--radius] [--limit 10] [--out DIR]` | open street-level pictures near a point (Panoramax, no key); the service chooses which `--limit` pictures of the area it lists, and they come nearest first (`distance_m` from the point): place, date, licence (`license` the link, `license_id` the name), `sequence`, `instance`, the links `thumb` (500 px wide) and `sd` (2048 px), and how many `contributors` took them (not who). `--out DIR` saves the thumbnails of the nearest listed pictures, at most 12, over https only, and each row names its `file`: then `match IMAGE DIR/*.jpg`, or `verify IMAGE FILE --ref-lat LAT --ref-lon LON` with the row's place. A download that fails costs its own row (`download_error`); on HTTP 429 the downloads end at once and `stopped` tells the service's Retry-After |
 | `commons --lat --lon [--radius]` | geotagged Commons photos near a point (distance, bearing) |
 | `shadow --date --time --utc-offset --bearing --ratio` | latitude-band estimate from a shadow |
 | `reverse --lat --lon` | reverse geocode a point (Nominatim/OSM) |

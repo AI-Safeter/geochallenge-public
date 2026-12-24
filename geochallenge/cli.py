@@ -62,7 +62,8 @@ def cmd_osm(args):
 
 def cmd_street(args):
     from .providers.panoramax import search
-    return search(args.lat, args.lon, radius_m=args.radius, limit=args.limit), None
+    return search(args.lat, args.lon, radius_m=args.radius, limit=args.limit,
+                  out=args.out), None
 
 
 def cmd_commons(args):
@@ -1743,6 +1744,8 @@ def build_parser():
     p.add_argument("--lon", type=float, required=True)
     p.add_argument("--radius", type=int, default=300)
     p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--out", help="folder for the thumbnails of the listed pictures "
+                                 "(at most 12), for `match` or `verify`")
     p.set_defaults(func=cmd_street)
 
     p = sub.add_parser("commons", parents=[common], help="geotagged Wikimedia Commons photos near a point")
