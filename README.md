@@ -4,28 +4,35 @@ Find out where a photo was taken: street views, travel pictures, skylines, GeoGu
 For people and for AI agents.
 
 > [!IMPORTANT]
-> ## Claude guesses better with the tool than alone
+> ## How much better than plain Sonnet?
 >
-> | new photos | model | alone | with the tool | gain (95% interval) | typical miss alone | with the tool |
-> |---|---|---|---|---|---|---|
-> | **800 GeoGuessr frames** | **Sonnet** | 0.917 | **0.940** | **+0.023** (+0.016 to +0.031) | 45 km | **23 km** |
-> | **800 GeoGuessr frames** | **Haiku** | 0.806 | **0.887** | **+0.081** (+0.065 to +0.098) | 137 km | **44 km** |
-> | 300 random Street View points | Sonnet | 0.882 | 0.892 | +0.010 (-0.003 to +0.023), may be chance | 64 km | 58 km |
-> | 300 random Street View points | Haiku | 0.752 | **0.815** | **+0.063** (+0.040 to +0.089) | 225 km | **99 km** |
+> | what was measured | with the tool | plain Sonnet | difference (95% interval, or p) |
+> |---|---|---|---|
+> | **The exact spot: within 100 m** (blind test, 25 Street View photos with a sure first look) | **14 of 25** | 1 of 25 | **far better** (p = 0.001) |
+> | Within 1 km, the same 25 photos | 15 | 10 | may be chance (p = 0.125) |
+> | Average score of the quick answer (`locate --quick`, one look; 700 new photos) | 0.902 | 0.905 | the same: -0.003 (-0.008 to +0.002) |
+> | Average score with look-alike places, **not released yet** (blind test, 800 new GeoGuessr frames) | **0.940** | 0.917 | **+0.023** (+0.016 to +0.031) |
+> | The same, 300 new random Street View points | 0.892 | 0.882 | +0.010 (-0.003 to +0.023), may be chance |
 >
-> Blind test on 1,100 new photos, each scored once (2026-12-23). Scores are shares of the top
-> GeoGuessr score; the typical miss is the median distance. **It is for Street View pictures only
-> and not released yet.** The version you can install scores the same as plain Sonnet on average
-> (0.902 against 0.905 on 700 photos). [How it works, and all results](docs/results.md)
+> - **On the average score** the tool's quick answer is worth plain Sonnet, no more. It scores
+>   well because the model is good: the tool's own look is Sonnet too.
+> - **The exact spot** of a Street View picture whose first look is sure: here the tool is far
+>   better. On a computer with an NVIDIA GPU the version you can install searches for the very
+>   panorama when its first look is sure (121 of 600 Street View photos, one in five). On 25
+>   such photos that the panorama search had never run on, its answer was within 100 m for 14
+>   where plain Sonnet's was for 1, and all 12 answers it called CONFIRMED were within 16 m.
+>   Among the limits: these are pictures of Street View itself (on photos from other cameras it
+>   has found nothing yet), 25 photos fix the rate only to between 37% and 73%, a photo takes
+>   about 15 minutes, and an answer it could not confirm is not shown to be better than plain
+>   Sonnet's. [What that covers and what it does not](docs/results.md#the-exact-spot)
+> - **Not released yet:** shown the known Street View places that look most like the picture,
+>   Sonnet rose from 0.917 to 0.940 on GeoGuessr frames and Haiku from 0.806 to 0.887 (on random
+>   Street View points Haiku from 0.752 to 0.815). It is for Street View pictures only.
 >
-> **The exact spot.** On a computer with an NVIDIA GPU the version you can install also searches
-> for the very panorama when its first look is sure (121 of 600 Street View photos, one in
-> five). In a separate blind test (2026-12-24: 25 such photos the panorama search had never run
-> on, each run once, on an RTX 4060 with 8 GB and one memory setting lowered) its answer was
-> within 100 m of the place for **14 of 25**, plain Sonnet's for 1 of 25, and all 12 answers it
-> called CONFIRMED were within 16 m. These are pictures of Street View itself; on photos from
-> other cameras it has found nothing yet. A photo takes about 15 minutes.
-> [What that covers and what it does not](docs/results.md#the-exact-spot)
+> Plain Sonnet is the same model without this package: the same photo, one question, no tools.
+> Tests of 2026-12-23 and 2026-12-24; the exact-spot test ran on an RTX 4060 with 8 GB and one
+> memory setting lowered. Scores are shares of the top GeoGuessr score.
+> [How it works, and all results](docs/results.md)
 
 ## Quick start
 

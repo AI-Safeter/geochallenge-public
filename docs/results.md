@@ -3,6 +3,25 @@
 Scores are the average GeoGuessr score as a share of the top score, `exp(-km / 1492.7)`:
 0.80 is an error of about 330 km on every photo.
 
+## In short: the tool beside plain Sonnet
+
+| what was measured | with the tool | plain Sonnet | difference (95% interval, or p) |
+|---|---|---|---|
+| **[The exact spot](#the-exact-spot): within 100 m** (blind test, 25 Street View photos with a sure first look) | **14 of 25** | 1 of 25 | **far better** (p = 0.001) |
+| Within 1 km, the same 25 photos | 15 | 10 | may be chance (p = 0.125) |
+| [Average score](#one-command-beside-plain-sonnet) of the quick answer (`locate --quick`, one look; 700 new photos) | 0.902 | 0.905 | the same: -0.003 (-0.008 to +0.002) |
+| [Average score with look-alike places](#street-view-pictures-with-look-alike-places), not released yet (blind test, 800 new GeoGuessr frames) | **0.940** | 0.917 | **+0.023** (+0.016 to +0.031) |
+| The same, 300 new random Street View points | 0.892 | 0.882 | +0.010 (-0.003 to +0.023), may be chance |
+
+On the average score the tool's quick answer is worth plain Sonnet, no more. For the exact spot
+of a Street View picture the tool is far better, when its first look is sure (121 of 600 Street
+View photos in one test, one in five) and the computer has an NVIDIA GPU (the section below names
+the card and its one setting); an answer it could not confirm is not shown to be better than
+plain Sonnet's. Plain Sonnet is the same model without this package: the same photo, one
+question, no tools. The clue tables (plates, postcodes, phone codes and the like) were not
+measured by themselves: no gain is claimed for them. Each row is explained in its section below,
+with its limits.
+
 ## Street View pictures, with look-alike places
 
 **On Street View pictures, Claude guesses better with the tool than alone.** Blind test on 1,100
@@ -17,7 +36,8 @@ new photos, each scored once (2026-12-23):
 
 Scores are shares of the top GeoGuessr score; the typical miss is the median distance. The model
 is shown the five known Street View places that look most like the picture, found with
-[NeuroGuessr 2](https://github.com/bednarjosef/neuroguessr-2), and decides itself. **This
+[NeuroGuessr 2](https://github.com/bednarjosef/neuroguessr-2), and decides itself. "Alone" is
+plain Sonnet or plain Haiku as below: the same photo, one question, no tools. **This
 option is not in the released version yet.** It is for Street View pictures only: on 50 photos of
 other cameras Sonnet lost 0.024 and Haiku 0.028.
 
